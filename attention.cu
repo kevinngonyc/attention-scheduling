@@ -85,10 +85,10 @@ __global__ void onlineAttention(
     float* O, 
     const Tile* tiles,
     const int* order,
-    int* counter,
     int num_tiles,
+    int* counter,
     SMInfo* sm_info = nullptr
-) {num_tiles, 
+) { 
     __shared__ float K_shared[TILE_ROWS * HEAD_DIM];
     __shared__ float V_shared[TILE_ROWS * HEAD_DIM];
     __shared__ int next;
