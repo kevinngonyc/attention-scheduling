@@ -8,6 +8,8 @@ def load(dir, name, dtype, cols=None):
     a = np.fromfile(f"{dir}/{name}", dtype=dtype)
     return torch.from_numpy(a if cols is None else a.reshape(-1, cols))
 
+total_error = 0
+count = 0
 for folder in sorted(Path("data").iterdir()):
     if not folder.is_dir():
         continue
@@ -28,4 +30,7 @@ for folder in sorted(Path("data").iterdir()):
             ref[start:end] = torch.softmax(scores, dim=-1) @ v[start:end]
 
         max_abs_diff = torch.abs(ref - o).max()
+        total_error += max_abs_diff
+        count += 1
         print(f"{folder.name}/{subfolder.name}: error = {max_abs_diff:.2e}")
+print(f"Average error over {count} workloads: {total_error / count:.2e}")

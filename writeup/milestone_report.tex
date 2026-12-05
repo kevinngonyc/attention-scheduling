@@ -1,0 +1,131 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath, amsfonts, amsthm, amssymb}  % Some math symbols
+\usepackage{mathtools} % defines \coloneqq
+\usepackage{enumerate}
+\usepackage{fullpage}
+
+\usepackage[x11names, rgb]{xcolor}
+\usepackage{tikz}
+\usepackage{graphicx}
+\usepackage{subcaption}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\pagestyle{empty}
+
+\def\indented#1{\list{}{}\item[]}
+\let\indented=\endlist
+
+\newcounter{questionCounter}
+\newcounter{partCounter}[questionCounter]
+
+\newenvironment{question}[2][\arabic{questionCounter}]{%
+    \addtocounter{questionCounter}{1}%
+    \setcounter{partCounter}{0}%
+    \vspace{.25in} \hrule \vspace{0.5em}%
+        \noindent{\bf #2}%
+    \vspace{0.8em} \hrule \vspace{.10in}%
+}{}
+
+\renewenvironment{part}[1][\alph{partCounter}]{%
+    \addtocounter{partCounter}{1}%
+    \vspace{.10in}%
+    \begin{indented}%
+       {\bf (#1)} %
+}{\end{indented}}
+
+% ----- Identifying Information -----------------------------------------------
+\newcommand{\myclass}{15-618: Parallel Computer Architecture and Programming}
+\newcommand{\myname}{Kevin Ngo}
+\newcommand{\myandrew}{kevinngo}
+\newcommand{\myhwname}{Final Project Milestone Report}
+% \newcommand{\myrecitation}{Section A}
+% -----------------------------------------------------------------------------
+
+\begin{document}
+\begin{center}
+  {\Large \myclass{} \\ \myhwname} \\
+  \myname \\
+  \myandrew \\
+%   \myrecitation \\
+  \today
+\end{center}
+
+% ----- Your Content (delete from here until \end{document}) ------------------
+\paragraph{Summary.} We implemented a forward-only FlashAttention kernel. The implementation involved tiling and the online softmax method. This included a workload and matrix generator. We initially used a naive approach where each tile was assigned to a different block. This kernel was compared against a PyTorch implementation, giving an average maximum absolute difference across 16 workloads of 3.04e-06. One departure from the proposal was 32-bit floating point precision was used instead of 16-bit precision for simplicity. This lowered the goal from 1e-3 to 1e-5, which we still met. 
+
+Next, we implemented precomputed schedules on the CPU. The naive schedule was decoupled from the attention kernel. The other precomputed schedule was longest processing time first (LPT). LPT outperformed naive only when the workloads had long tasks toward the end in the ascending order (Figure \ref{fig:ascending_kernel_time}). It was also the case that those long tasks had to be short enough and low enough in quantity not to dominate (Figure \ref{fig:ascending_gantt}). One anomaly was around imbalance 27 for the descending workload (Figure \ref{fig:descending_kernel_time}). LPT outperformed the naive implementation, perhaps due to cache misses when two long workloads are scheduled on the same SM (Figure \ref{fig:descending_gantt_w3}). 
+
+\begin{figure}[h]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/ascending/kernel_times_imbalance.png}
+        \caption{Workload sorted in ascending order}
+        \label{fig:ascending_kernel_time}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/descending/kernel_times_imbalance.png}
+        \caption{Workload sorted in descending order}
+        \label{fig:descending_kernel_time}
+    \end{subfigure}
+    \caption{Kernel times of workloads according to their imbalance}
+    \label{fig:kernel_times}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/ascending/gantt_w3.png}
+        \caption{Ascending workload 3}
+        \label{fig:ascending_gantt_w3}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/ascending/gantt_w5.png}
+        \caption{Ascending workload 5}
+        \label{fig:ascending_gantt_w5}
+    \end{subfigure}
+    \caption{Gantt charts depicting the scheduling of tiles on SMs for ascending workloads}
+    \label{fig:ascending_gantt}
+\end{figure}
+
+\begin{figure}[h]
+    \centering
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/descending/gantt_w3.png}
+        \caption{Descending workload 3}
+        \label{fig:descending_gantt_w3}
+    \end{subfigure}
+    \hfill
+    \begin{subfigure}[b]{0.48\textwidth}
+        \centering
+        \includegraphics[width=\textwidth]{../data/descending/gantt_w5.png}
+        \caption{Descending workload 5}
+        \label{fig:descending_gantt_w5}
+    \end{subfigure}
+    \caption{Gantt charts depicting the scheduling of tiles on SMs for descending workloads}
+    \label{fig:descending_gantt}
+\end{figure}
+
+\paragraph{Progress and new goals.} We have been meeting all of our goals for the timeline. We are on track and expect to be able to meet all other future goals. The nice-to-haves have been put into the normal goals. New goals:
+\begin{itemize}
+    \item 11/30: Basic online scheduler.
+    \item 12/2: Improved online scheduler. Should come close to matching baseline/inspector-executor in end-to-end latency.
+    \item 12/4: Incoporate split key-value tiles into online scheduler
+    \item 12/7: Analysis against baseline/inspector-executor. Sweeps over skew, batch size, schedule reuse count. Nsight profiling.
+    \item 12/10: Perform final analyses. Compose everything into report.
+\end{itemize}
+
+\paragraph{Poster session.} We plan on displaying graphs comparing the online, precomputed, and naive approaches on various metrics. These metrics will include kernel latency, end-to-end latency, scheduling overhead time, and speedup against baseline. 
+
+\paragraph{Preliminary results.} Results were discussed in the summary and can be seen in Figures \ref{fig:kernel_times}, \ref{fig:ascending_gantt}, \ref{fig:descending_gantt}. 
+
+\paragraph{Concerns.} We realized that it is much more difficult to beat the naive baseline than anticipated. In hindsight, this should be expected since we are competing with CUDA's native dynamic scheduler. We are able to beat it for certain workloads with the precomputed method, but we are not sure if we can do better with our own online method. This will take some development, but we are at least aiming to compare performance with the precomputed method.
+
+\end{document}
