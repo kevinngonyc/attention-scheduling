@@ -9,13 +9,8 @@
 #include "attention.h"
 #include "inspector.h"
 
-int main(int argc, char** argv) {
-    std::string input_path = "inputs/default.txt";
-    for (int i = 1; i < argc; i++) {
-        if (std::string(argv[i]) == "-i" && i + 1 < argc)
-            input_path = argv[++i];
-    }
-
+void runInputFile(const std::string& input_path) {
+    printf("\n=== %s ===\n", input_path.c_str());
     std::string name = std::filesystem::path(input_path).stem().string();
     std::string output_dir = "data/" + name;
     std::filesystem::create_directories(output_dir);
@@ -75,4 +70,37 @@ int main(int argc, char** argv) {
         freeQKV(m);
     }
     fclose(csv);
+}
+
+int main(int argc, char** argv) {
+    std::string input_path = "inputs";
+    for (int i = 1; i < argc; i++) {
+        if (std::string(argv[i]) == "-i" && i + 1 < argc)
+            input_path = argv[++i];
+    }
+
+    namespace fs = std::filesystem;
+    if (!fs::exists(input_path)) {
+        fprintf(stderr, "Input path not found: %s\n", input_path.c_str());
+        return 1;
+    }
+
+    std::vector<std::string> files;
+    if (fs::is_directory(input_path)) {
+        for (const auto& entry : fs::directory_iterator(input_path))
+            if (entry.is_regular_file() && entry.path().extension() == ".txt")
+                files.push_back(entry.path().string());
+        std::sort(files.begin(), files.end());
+    } else {
+        files.push_back(input_path);
+    }
+
+    if (files.empty()) {
+        fprintf(stderr, "No .txt workload files in %s\n", input_path.c_str());
+        return 1;
+    }
+
+    for (const std::string& f : files)
+        runInputFile(f);
+    return 0;
 }
