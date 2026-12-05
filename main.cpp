@@ -59,7 +59,9 @@ void runInputFile(const std::string& input_path) {
             [&](int a, int b) { return tiles[a].cost() > tiles[b].cost(); });
 
         float online_kernel_time = runOnlineAttention(m, tiles, index_order, max_blocks);
+        printf("Kernel Time (Online Schedule): %.3f\n", online_kernel_time);
         float online_lpt_kernel_time = runOnlineAttention(m, tiles, lpt_order, max_blocks);
+        printf("Kernel Time (Online LPT Schedule): %.3f\n", online_lpt_kernel_time);
 
         fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n", w, seqlens.size(), tiles.size(),
                 imbalance, naive_kernel_time, lpt_kernel_time, online_kernel_time, online_lpt_kernel_time);
