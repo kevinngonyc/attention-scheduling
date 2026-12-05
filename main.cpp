@@ -4,10 +4,19 @@
 #include <cmath>
 #include <algorithm>
 #include <numeric>
+#include <chrono>
 #include "generate.h"
 #include "workload.h"
 #include "attention.h"
 #include "inspector.h"
+
+#define SCHED_RUNS 20
+
+using Clock = std::chrono::steady_clock;
+
+static double elapsedMs(Clock::time_point t0) {
+    return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
 
 void runInputFile(const std::string& input_path) {
     printf("\n=== %s ===\n", input_path.c_str());
@@ -16,7 +25,8 @@ void runInputFile(const std::string& input_path) {
     std::filesystem::create_directories(output_dir);
 
     FILE* csv = fopen((output_dir + "/kernel_times.csv").c_str(), "w");
-    fprintf(csv, "workload,num_seqs,num_tiles,imbalance,naive,lpt,online,online_lpt\n");
+    fprintf(csv, "workload,num_seqs,num_tiles,imbalance,naive,lpt,online,"
+                 "naive_sched,lpt_sched,online_sched\n");
 
     std::vector<std::vector<int>> workloads = readWorkloads(input_path);
 
@@ -36,7 +46,14 @@ void runInputFile(const std::string& input_path) {
         QKV* m = createQKV(cu_seqlens.data(), (int)seqlens.size());
         std::vector<Tile> tiles = makeTiles(cu_seqlens);
 
-        std::vector<int> naive_schedule = naiveSchedule((int)tiles.size());
+        std::vector<int> naive_schedule;
+        double naive_sched_time = 0;
+        for (int r = 0; r < SCHED_RUNS; r++) {
+            Clock::time_point t0 = Clock::now();
+            naive_schedule = naiveSchedule((int)tiles.size());
+            naive_sched_time += elapsedMs(t0);
+        }
+        naive_sched_time /= SCHED_RUNS;
         runSMInfoAttention(m, tiles, naive_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_naive.csv");
         float naive_kernel_time = runPrecomputedAttention(m, tiles, naive_schedule);
@@ -44,15 +61,30 @@ void runInputFile(const std::string& input_path) {
         
         int max_blocks = maxBlocks();
         printf("Max Blocks: %d\n", max_blocks);
-        std::vector<Tile> lpt_tiles(tiles);
-        std::vector<int> lpt_schedule = lptSchedule(lpt_tiles, max_blocks);
+        std::vector<Tile> lpt_tiles;
+        std::vector<int> lpt_schedule;
+        double lpt_sched_time = 0;
+        for (int r = 0; r < SCHED_RUNS; r++) {
+            lpt_tiles = tiles;
+            Clock::time_point t0 = Clock::now();
+            lpt_schedule = lptSchedule(lpt_tiles, max_blocks);
+            lpt_sched_time += elapsedMs(t0);
+        }
+        lpt_sched_time /= SCHED_RUNS;
         runSMInfoAttention(m, lpt_tiles, lpt_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_lpt.csv");
         float lpt_kernel_time = runPrecomputedAttention(m, lpt_tiles, lpt_schedule);
         printf("Kernel Time (LPT Schedule): %.3f\n", lpt_kernel_time);
 
-        std::vector<int> index_order(tiles.size());
-        std::iota(index_order.begin(), index_order.end(), 0);
+        std::vector<int> index_order;
+        double online_sched_time = 0;
+        for (int r = 0; r < SCHED_RUNS; r++) {
+            Clock::time_point t0 = Clock::now();
+            index_order.assign(tiles.size(), 0);
+            std::iota(index_order.begin(), index_order.end(), 0);
+            online_sched_time += elapsedMs(t0);
+        }
+        online_sched_time /= SCHED_RUNS;
 
         std::vector<int> lpt_order = index_order;
         std::stable_sort(lpt_order.begin(), lpt_order.end(),
@@ -60,11 +92,12 @@ void runInputFile(const std::string& input_path) {
 
         float online_kernel_time = runOnlineAttention(m, tiles, index_order, max_blocks);
         printf("Kernel Time (Online Schedule): %.3f\n", online_kernel_time);
-        float online_lpt_kernel_time = runOnlineAttention(m, tiles, lpt_order, max_blocks);
-        printf("Kernel Time (Online LPT Schedule): %.3f\n", online_lpt_kernel_time);
+        printf("Schedule Time (ms): naive %.6f, lpt %.6f, online %.6f\n",
+               naive_sched_time, lpt_sched_time, online_sched_time);
 
-        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.3f\n", w, seqlens.size(), tiles.size(),
-                imbalance, naive_kernel_time, lpt_kernel_time, online_kernel_time, online_lpt_kernel_time);
+        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.6f,%.6f,%.6f\n", w, seqlens.size(),
+                tiles.size(), imbalance, naive_kernel_time, lpt_kernel_time, online_kernel_time,
+                naive_sched_time, lpt_sched_time, online_sched_time);
 
         std::string qkv_output = output_dir + "/workload_" + std::to_string(w);
         std::filesystem::create_directories(qkv_output);

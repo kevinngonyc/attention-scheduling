@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""Plot naive vs. LPT kernel times from data/*/kernel_times.csv.
+"""Plot kernel times per schedule from data/*/kernel_times.csv.
+
+Every column that is not an x-variable, "workload" or a *_sched schedule-build
+time is treated as a schedule's
+kernel time and drawn as its own line, so new schedules need no script changes
+(add an entry to SERIES_STYLE to give one a nicer label or fixed color).
 
 For each dataset, one figure is produced per x-variable (num_seqs, num_tiles,
 imbalance) that actually varies. A variable is skipped when a single value accounts
@@ -19,10 +24,15 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 X_VARS = ["num_seqs", "num_tiles", "imbalance", "skew"]
-SERIES = [  # (column, label, color)
-    ("naive", "Naive", "#2a78d6"),
-    ("lpt", "LPT", "#eb6834"),
-]
+NON_SERIES = set(X_VARS) | {"workload"}
+SERIES_STYLE = {  # column -> (label, color, marker)
+    "naive": ("Naive", "#2a78d6", "o"),
+    "lpt": ("LPT", "#eb6834", "s"),
+    "online": ("Online", "#1baa7a", "^"),
+    "online_lpt": ("Online LPT", "#8a5cd1", "D"),
+}
+FALLBACK_COLORS = ["#d6457a", "#b08a00", "#3b9fbf", "#7a7a7a"]
+FALLBACK_MARKERS = ["v", "P", "X", "*"]
 MODE_THRESHOLD = 0.5  # skip x if the most common value covers > this fraction
 X_LABELS = {"num_seqs": "Number of sequences", "num_tiles": "Number of tiles",
             "imbalance": "Imbalance (max / mean sequence length)", "skew": "Skew"}
@@ -40,6 +50,29 @@ def is_varying(col: pd.Series) -> bool:
     return mode_frac <= MODE_THRESHOLD
 
 
+def series_for(df: pd.DataFrame):
+    """(column, label, color, marker) for each kernel-time column, in CSV order."""
+    series, extra = [], 0
+    for col in df.columns:
+        if (col in NON_SERIES or col.endswith("_sched")
+                or not pd.api.types.is_numeric_dtype(df[col])):
+            continue
+        if col in SERIES_STYLE:
+            series.append((col, *SERIES_STYLE[col]))
+        else:
+            series.append((col, col.replace("_", " ").title(),
+                           FALLBACK_COLORS[extra % len(FALLBACK_COLORS)],
+                           FALLBACK_MARKERS[extra % len(FALLBACK_MARKERS)]))
+            extra += 1
+    return series
+
+
+def ends_separated(ends, y_span, min_gap=0.06) -> bool:
+    """True when every pair of line ends is at least min_gap * y_span apart."""
+    ends = sorted(ends)
+    return all((b - a) / y_span > min_gap for a, b in zip(ends, ends[1:]))
+
+
 def style_axes(ax):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -50,15 +83,15 @@ def style_axes(ax):
     ax.set_axisbelow(True)
 
 
-def plot(df: pd.DataFrame, dataset: str, x: str, out_path: str):
+def plot(df: pd.DataFrame, dataset: str, x: str, series, out_path: str):
     df = df.sort_values(x)
     fig, ax = plt.subplots(figsize=(6.4, 4.2), dpi=150)
-    ends = [df[col].iloc[-1] for col, _, _ in SERIES]
-    y_span = max(df[[c for c, _, _ in SERIES]].max().max(), 1e-9)
+    cols = [c for c, _, _, _ in series]
+    y_span = max(df[cols].max().max(), 1e-9)
     # Direct-label line ends only when they won't collide (legend covers the rest)
-    label_ends = abs(ends[0] - ends[1]) / y_span > 0.06
-    for col, label, color in SERIES:
-        ax.plot(df[x], df[col], color=color, linewidth=2, marker="o",
+    label_ends = ends_separated([df[c].iloc[-1] for c in cols], y_span)
+    for col, label, color, marker in series:
+        ax.plot(df[x], df[col], color=color, linewidth=2, marker=marker,
                 markersize=6, markeredgecolor="white", markeredgewidth=1.2,
                 label=label)
         if label_ends:
@@ -98,13 +131,17 @@ def main():
     for csv in csvs:
         dataset = os.path.basename(os.path.dirname(csv))
         df = pd.read_csv(csv)
+        series = series_for(df)
+        if not series:
+            print(f"{dataset}: no kernel-time columns; skipped")
+            continue
         xs = [x for x in X_VARS if x in df.columns and is_varying(df[x])]
         skipped = [x for x in X_VARS if x in df.columns and x not in xs]
-        print(f"{dataset}: plotting {xs or 'nothing'}"
+        print(f"{dataset}: plotting {[c for c, *_ in series]} vs. {xs or 'nothing'}"
               + (f" (skipped {skipped})" if skipped else ""))
         for x in xs:
             out = os.path.join(os.path.dirname(csv), f"kernel_times_{x}.png")
-            plot(df, dataset, x, out)
+            plot(df, dataset, x, series, out)
             print(f"  wrote {out}")
 
     if args.show:

@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Gantt chart of per-tile SM traces: naive vs. LPT.
+"""Gantt chart of per-tile SM traces, one panel per schedule.
 
-Reads data/<name>/sm_info_w_<w>_{naive,lpt}.csv (written by runSMInfoAttention)
-and draws one row per SM, with one lane per co-resident block. Tiles from the
+Reads every data/<name>/sm_info_w_<w>_<schedule>.csv for a workload (e.g. naive,
+lpt, online, online_lpt) and draws one panel per schedule found, one row per SM, with one lane per co-resident block. Tiles from the
 longest sequence are highlighted. Also prints a summary per schedule, including
 how many SMs ran two long tiles at the same time.
 
 Usage:
     python3 plot_gantt.py data/descending 3     # one workload
-    python3 plot_gantt.py data/descending       # every workload with both traces
+    python3 plot_gantt.py data/descending       # every workload with any trace
 
 Writes data/<name>/gantt_w<w>.png.
 """
@@ -22,12 +22,35 @@ import matplotlib.pyplot as plt
 import pandas as pd
 from matplotlib.patches import Patch
 
-SCHEDULES = ["naive", "lpt"]
+SCHEDULE_ORDER = ["naive", "lpt", "online", "online_lpt"]  # panel order; others go after
+SCHEDULE_LABELS = {"naive": "Naive", "lpt": "LPT", "online": "Online",
+                   "online_lpt": "Online LPT"}
+TRACE_RE = re.compile(r"sm_info_w_(\d+)_(\w+)\.csv$")
 LONG_COLOR = "#eb6834"
 OTHER_COLOR = "#2a78d6"
 TEXT = "#0b0b0b"
 TEXT_MUTED = "#52514e"
 GRID = "#e4e3df"
+
+
+def find_traces(data_dir: str):
+    """{workload: {schedule: path}} for every sm_info trace in data_dir."""
+    traces = {}
+    for path in glob.glob(os.path.join(data_dir, "sm_info_w_*_*.csv")):
+        m = TRACE_RE.search(os.path.basename(path))
+        if m:
+            traces.setdefault(int(m.group(1)), {})[m.group(2)] = path
+    return traces
+
+
+def schedule_key(sched: str):
+    if sched in SCHEDULE_ORDER:
+        return (0, SCHEDULE_ORDER.index(sched), sched)
+    return (1, 0, sched)
+
+
+def label(sched: str) -> str:
+    return SCHEDULE_LABELS.get(sched, sched.replace("_", " ").title())
 
 
 def load(path: str) -> pd.DataFrame:
@@ -74,7 +97,7 @@ def summarize(name: str, df: pd.DataFrame, long_mask: pd.Series):
     dur = long["end_ms"] - long["start_ms"]
     per_sm = long.groupby("smid")
     paired = sum(1 for _, g in per_sm if max_concurrent(zip(g["start_ns"], g["end_ns"])) >= 2)
-    print(f"  {name:5s} makespan={df['end_ms'].max():7.3f} ms | "
+    print(f"  {name:10s} makespan={df['end_ms'].max():7.3f} ms | "
           f"long tiles={len(long)} on {per_sm.ngroups} SMs, "
           f"SMs with 2+ long tiles at once={paired} | "
           f"long tile ms: first start={long['start_ms'].min():.3f} "
@@ -93,25 +116,23 @@ def style_axes(ax):
     ax.set_axisbelow(True)
 
 
-def plot_workload(data_dir: str, w: int):
-    paths = {s: os.path.join(data_dir, f"sm_info_w_{w}_{s}.csv") for s in SCHEDULES}
-    missing = [p for p in paths.values() if not os.path.exists(p)]
-    if missing:
-        print(f"workload {w}: missing {', '.join(missing)}; skipped")
-        return
-
-    traces = {s: assign_lanes(load(p)) for s, p in paths.items()}
+def plot_workload(data_dir: str, w: int, paths: dict):
+    schedules = sorted(paths, key=schedule_key)
+    traces = {s: assign_lanes(load(paths[s])) for s in schedules}
     max_kv = max(df["kv_len"].max() for df in traces.values())
     smids = sorted(set().union(*(set(df["smid"]) for df in traces.values())))
     row_of = {sm: i for i, sm in enumerate(smids)}  # SM ids may have gaps
     n_lanes = max(df["lane"].max() for df in traces.values()) + 1
     xmax = max(df["end_ms"].max() for df in traces.values())
 
-    print(f"{data_dir} workload {w} (long tile = kv length {max_kv})")
-    fig, axes = plt.subplots(2, 1, figsize=(11, 2 + 0.17 * len(smids) * 2),
-                             sharex=True, dpi=150)
+    print(f"{data_dir} workload {w} (long tile = kv length {max_kv}; "
+          f"schedules: {', '.join(schedules)})")
+    n = len(schedules)
+    fig, axes = plt.subplots(n, 1, figsize=(11, 2 + 0.17 * len(smids) * n),
+                             sharex=True, dpi=150, squeeze=False)
+    axes = axes[:, 0]
     lane_h = 1.0 / n_lanes
-    for ax, sched in zip(axes, SCHEDULES):
+    for ax, sched in zip(axes, schedules):
         df = traces[sched]
         long_mask = df["kv_len"] == max_kv
         summarize(sched, df, long_mask)
@@ -125,7 +146,7 @@ def plot_workload(data_dir: str, w: int):
 
         makespan = df["end_ms"].max()
         ax.axvline(makespan, color=TEXT_MUTED, linestyle="--", linewidth=1)
-        ax.set_title(f"{sched.upper()}: makespan {makespan:.3f} ms",
+        ax.set_title(f"{label(sched)}: makespan {makespan:.3f} ms",
                      loc="left", color=TEXT, fontsize=11)
         ax.set_yticks([i + 0.5 for i in range(len(smids))])
         ax.set_yticklabels(smids, fontsize=6)
@@ -155,15 +176,15 @@ def main():
     parser.add_argument("workload", nargs="?", type=int, help="workload index (default: all)")
     args = parser.parse_args()
 
-    if args.workload is not None:
-        workloads = [args.workload]
-    else:
-        found = glob.glob(os.path.join(args.data_dir, "sm_info_w_*_naive.csv"))
-        workloads = sorted(int(re.search(r"sm_info_w_(\d+)_naive", f).group(1)) for f in found)
-        if not workloads:
-            raise SystemExit(f"No sm_info_w_*_naive.csv files in {args.data_dir}")
+    traces = find_traces(args.data_dir)
+    if not traces:
+        raise SystemExit(f"No sm_info_w_*_*.csv files in {args.data_dir}")
+    workloads = [args.workload] if args.workload is not None else sorted(traces)
     for w in workloads:
-        plot_workload(args.data_dir, w)
+        if w not in traces:
+            print(f"workload {w}: no traces in {args.data_dir}; skipped")
+            continue
+        plot_workload(args.data_dir, w, traces[w])
 
 
 if __name__ == "__main__":
