@@ -18,6 +18,14 @@ static double elapsedMs(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
 }
 
+static double printTimes(const char* method, float kernel_ms, double sched_ms) {
+    double total_ms = kernel_ms + sched_ms;
+    printf("Kernel Time (%s Schedule): %.3f\n", method, kernel_ms);
+    printf("Schedule Time (%s Schedule): %.6f\n", method, sched_ms);
+    printf("Total Time (%s Schedule): %.3f\n", method, total_ms);
+    return total_ms;
+}
+
 void runInputFile(const std::string& input_path) {
     printf("\n=== %s ===\n", input_path.c_str());
     std::string name = std::filesystem::path(input_path).stem().string();
@@ -25,8 +33,10 @@ void runInputFile(const std::string& input_path) {
     std::filesystem::create_directories(output_dir);
 
     FILE* csv = fopen((output_dir + "/kernel_times.csv").c_str(), "w");
-    fprintf(csv, "workload,num_seqs,num_tiles,imbalance,naive,lpt,online,"
-                 "naive_sched,lpt_sched,online_sched\n");
+    fprintf(csv, "workload,num_seqs,num_tiles,imbalance,"
+                 "naive,naive_sched,naive_total,"
+                 "lpt,lpt_sched,lpt_total,"
+                 "online,online_sched,online_total\n");
 
     std::vector<std::vector<int>> workloads = readWorkloads(input_path);
 
@@ -57,9 +67,9 @@ void runInputFile(const std::string& input_path) {
         runSMInfoAttention(m, tiles, naive_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_naive.csv");
         float naive_kernel_time = runPrecomputedAttention(m, tiles, naive_schedule);
-        printf("Kernel Time (Naive Schedule): %.3f\n", naive_kernel_time);
+        double naive_total_time = printTimes("Naive", naive_kernel_time, naive_sched_time);
         
-        int max_blocks = maxBlocks();
+        int max_blocks = maxBlocks('p');
         printf("Max Blocks: %d\n", max_blocks);
         std::vector<Tile> lpt_tiles;
         std::vector<int> lpt_schedule;
@@ -74,8 +84,10 @@ void runInputFile(const std::string& input_path) {
         runSMInfoAttention(m, lpt_tiles, lpt_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_lpt.csv");
         float lpt_kernel_time = runPrecomputedAttention(m, lpt_tiles, lpt_schedule);
-        printf("Kernel Time (LPT Schedule): %.3f\n", lpt_kernel_time);
+        double lpt_total_time = printTimes("LPT", lpt_kernel_time, lpt_sched_time);
 
+        max_blocks = maxBlocks('o');
+        printf("Max Online Blocks: %d\n", max_blocks);
         std::vector<int> index_order;
         double online_sched_time = 0;
         for (int r = 0; r < SCHED_RUNS; r++) {
@@ -85,19 +97,15 @@ void runInputFile(const std::string& input_path) {
             online_sched_time += elapsedMs(t0);
         }
         online_sched_time /= SCHED_RUNS;
-
-        std::vector<int> lpt_order = index_order;
-        std::stable_sort(lpt_order.begin(), lpt_order.end(),
-            [&](int a, int b) { return tiles[a].cost() > tiles[b].cost(); });
-
+        
         float online_kernel_time = runOnlineAttention(m, tiles, index_order, max_blocks);
-        printf("Kernel Time (Online Schedule): %.3f\n", online_kernel_time);
-        printf("Schedule Time (ms): naive %.6f, lpt %.6f, online %.6f\n",
-               naive_sched_time, lpt_sched_time, online_sched_time);
+        double online_total_time = printTimes("Online", online_kernel_time, online_sched_time);
 
-        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.3f,%.3f,%.6f,%.6f,%.6f\n", w, seqlens.size(),
-                tiles.size(), imbalance, naive_kernel_time, lpt_kernel_time, online_kernel_time,
-                naive_sched_time, lpt_sched_time, online_sched_time);
+        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
+                w, seqlens.size(), tiles.size(), imbalance,
+                naive_kernel_time, naive_sched_time, naive_total_time,
+                lpt_kernel_time, lpt_sched_time, lpt_total_time,
+                online_kernel_time, online_sched_time, online_total_time);
 
         std::string qkv_output = output_dir + "/workload_" + std::to_string(w);
         std::filesystem::create_directories(qkv_output);

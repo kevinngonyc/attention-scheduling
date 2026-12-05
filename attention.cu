@@ -79,29 +79,31 @@ __device__ __forceinline__ unsigned long long globalTimer() {
 }
 
 __global__ void onlineAttention(
-    const float* Q, 
-    const float* K, 
+    const float* Q,
+    const float* K,
     const float* V,
-    float* O, 
+    float* O,
     const Tile* tiles,
     const int* order,
     int num_tiles,
     int* counter,
+    int* block_next,
     SMInfo* sm_info = nullptr
-) { 
+) {
     __shared__ float K_shared[TILE_ROWS * HEAD_DIM];
     __shared__ float V_shared[TILE_ROWS * HEAD_DIM];
-    __shared__ int next;
 
     while (true) {
-        if (threadIdx.x == 0) next = atomicAdd(counter, 1);
+        if (threadIdx.x == 0) block_next[blockIdx.x] = atomicAdd(counter, 1);
         __syncthreads();
-        if (next >= num_tiles) break;
-        processTile(Q, K, V, O, tiles[order[next]], K_shared, V_shared);
+        int i = block_next[blockIdx.x];
+        if (i >= num_tiles) break;
+
+        Tile t = tiles[order[i]];
+        processTile(Q, K, V, O, t, K_shared, V_shared);
         __syncthreads();
     }
 }
-
 
 __global__ void precomputedAttention(
     const float* Q, 
@@ -220,8 +222,11 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
     cudaMalloc(&counters, (RUNS + 1) * sizeof(int));
     cudaMemset(counters, 0, (RUNS + 1) * sizeof(int));
 
+    int* block_next;
+    cudaMalloc(&block_next, num_blocks * sizeof(int));
+
     // run kernel once for GPU clock ramp-up
-    onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[0]);
+    onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[0], block_next);
     cudaDeviceSynchronize();
 
     cudaEvent_t start, stop;
@@ -230,7 +235,7 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
 
     cudaEventRecord(start);
     for (int r = 0; r < RUNS; r++)
-        onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[r + 1]);
+        onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[r + 1], block_next);
     cudaEventRecord(stop);
     cudaEventSynchronize(stop);
 
@@ -243,14 +248,18 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
     cudaFree(tile_data);
     cudaFree(order_data);
     cudaFree(counters);
+    cudaFree(block_next);
     return ms / RUNS;
 }
 
-int maxBlocks() {
+int maxBlocks(char type) {
     int dev, per_sm;
     cudaDeviceProp prop;
     cudaGetDevice(&dev);
     cudaGetDeviceProperties(&prop, dev);
-    cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, precomputedAttention, TILE_ROWS, 0);
+    if (type == 'p')
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, precomputedAttention, TILE_ROWS, 0);
+    if (type == 'o')
+        cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per_sm, onlineAttention, TILE_ROWS, 0);
     return prop.multiProcessorCount * per_sm;
 }

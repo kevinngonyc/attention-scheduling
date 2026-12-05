@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Plot kernel times per schedule from data/*/kernel_times.csv.
 
-Every column that is not an x-variable, "workload" or a *_sched schedule-build
-time is treated as a schedule's
+Every column that is not an x-variable, "workload", *_sched (schedule-build time)
+or *_total (schedule + kernel) is treated as a schedule's
 kernel time and drawn as its own line, so new schedules need no script changes
 (add an entry to SERIES_STYLE to give one a nicer label or fixed color).
 
@@ -54,7 +54,7 @@ def series_for(df: pd.DataFrame):
     """(column, label, color, marker) for each kernel-time column, in CSV order."""
     series, extra = [], 0
     for col in df.columns:
-        if (col in NON_SERIES or col.endswith("_sched")
+        if (col in NON_SERIES or col.endswith(("_sched", "_total"))
                 or not pd.api.types.is_numeric_dtype(df[col])):
             continue
         if col in SERIES_STYLE:
