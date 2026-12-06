@@ -36,7 +36,8 @@ void runInputFile(const std::string& input_path) {
     fprintf(csv, "workload,num_seqs,num_tiles,imbalance,"
                  "naive,naive_sched,naive_total,"
                  "lpt,lpt_sched,lpt_total,"
-                 "online,online_sched,online_total\n");
+                 "online,online_sched,online_total,"
+                 "online_lpt,online_lpt_sched,online_lpt_total\n");
 
     std::vector<std::vector<int>> workloads = readWorkloads(input_path);
 
@@ -55,6 +56,7 @@ void runInputFile(const std::string& input_path) {
         std::vector<int> cu_seqlens = makeCuSeqlens(seqlens);
         QKV* m = createQKV(cu_seqlens.data(), (int)seqlens.size());
         std::vector<Tile> tiles = makeTiles(cu_seqlens);
+        int num_tiles = (int)tiles.size();
 
         std::vector<int> naive_schedule;
         double naive_sched_time = 0;
@@ -77,7 +79,7 @@ void runInputFile(const std::string& input_path) {
         for (int r = 0; r < SCHED_RUNS; r++) {
             lpt_tiles = tiles;
             Clock::time_point t0 = Clock::now();
-            lpt_schedule = lptSchedule(lpt_tiles, max_blocks);
+            lpt_schedule = lptSchedule(lpt_tiles, std::min(num_tiles, max_blocks));
             lpt_sched_time += elapsedMs(t0);
         }
         lpt_sched_time /= SCHED_RUNS;
@@ -97,15 +99,38 @@ void runInputFile(const std::string& input_path) {
             online_sched_time += elapsedMs(t0);
         }
         online_sched_time /= SCHED_RUNS;
-        
-        float online_kernel_time = runOnlineAttention(m, tiles, index_order, max_blocks);
+
+        int online_blocks = std::min(num_tiles, max_blocks);
+        runSMInfoOnline(m, tiles, index_order, online_blocks,
+            output_dir + "/sm_info_w_" + std::to_string(w) + "_online.csv");
+        float online_kernel_time = runOnlineAttention(m, tiles, index_order, online_blocks);
         double online_total_time = printTimes("Online", online_kernel_time, online_sched_time);
 
-        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
+        std::vector<int> lpt_order;
+        double online_lpt_sched_time = 0;
+        for (int r = 0; r < SCHED_RUNS; r++) {
+            Clock::time_point t0 = Clock::now();
+            lpt_order.assign(tiles.size(), 0);
+            std::iota(lpt_order.begin(), lpt_order.end(), 0);
+            std::stable_sort(lpt_order.begin(), lpt_order.end(),
+                [&](int a, int b) { return tiles[a].cost() > tiles[b].cost(); });
+            online_lpt_sched_time += elapsedMs(t0);
+        }
+        online_lpt_sched_time /= SCHED_RUNS;
+
+        runSMInfoOnline(m, tiles, lpt_order, online_blocks,
+            output_dir + "/sm_info_w_" + std::to_string(w) + "_online_lpt.csv");
+        float online_lpt_kernel_time = runOnlineAttention(m, tiles, lpt_order, online_blocks);
+        double online_lpt_total_time = printTimes("Online LPT", online_lpt_kernel_time,
+                                                  online_lpt_sched_time);
+
+        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,"
+                     "%.3f,%.6f,%.3f\n",
                 w, seqlens.size(), tiles.size(), imbalance,
                 naive_kernel_time, naive_sched_time, naive_total_time,
                 lpt_kernel_time, lpt_sched_time, lpt_total_time,
-                online_kernel_time, online_sched_time, online_total_time);
+                online_kernel_time, online_sched_time, online_total_time,
+                online_lpt_kernel_time, online_lpt_sched_time, online_lpt_total_time);
 
         std::string qkv_output = output_dir + "/workload_" + std::to_string(w);
         std::filesystem::create_directories(qkv_output);
