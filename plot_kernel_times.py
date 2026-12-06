@@ -13,6 +13,9 @@ for more than MODE_THRESHOLD of the rows (e.g. num_seqs = 64 in every row).
 Usage:
     python3 plot_kernel_times.py [data_dir] [--show]
 
+If lower_bound.py has written <dataset>/lower_bound.csv, its lb_kernel is drawn
+as a dashed "Lower bound" line.
+
 Figures are written next to each CSV as <dataset>/kernel_times_<x>.png.
 """
 
@@ -24,7 +27,7 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 X_VARS = ["num_seqs", "num_tiles", "imbalance", "skew"]
-NON_SERIES = set(X_VARS) | {"workload"}
+NON_SERIES = set(X_VARS) | {"workload", "lb_kernel"}
 SERIES_STYLE = {  # column -> (label, color, marker)
     "naive": ("Naive", "#2a78d6", "o"),
     "lpt": ("LPT", "#eb6834", "s"),
@@ -73,6 +76,28 @@ def ends_separated(ends, y_span, min_gap=0.06) -> bool:
     return all((b - a) / y_span > min_gap for a, b in zip(ends, ends[1:]))
 
 
+LB_COL = "lb_kernel"
+LB_COLOR = "#52514e"
+
+
+def with_lower_bound(df: pd.DataFrame, csv_path: str) -> pd.DataFrame:
+    """Add the lb_kernel column from lower_bound.csv next to csv_path, if present
+    (written by lower_bound.py)."""
+    lb_path = os.path.join(os.path.dirname(csv_path), "lower_bound.csv")
+    if not os.path.exists(lb_path) or "workload" not in df.columns:
+        return df
+    lb = pd.read_csv(lb_path)
+    if LB_COL not in lb.columns:
+        return df
+    return df.merge(lb[["workload", LB_COL]], on="workload", how="left")
+
+
+def draw_lower_bound(ax, df: pd.DataFrame, x: str):
+    if LB_COL in df.columns and df[LB_COL].notna().any():
+        ax.plot(df[x], df[LB_COL], color=LB_COLOR, linewidth=1.3, linestyle="--",
+                label="Lower bound")
+
+
 def style_axes(ax):
     for side in ("top", "right"):
         ax.spines[side].set_visible(False)
@@ -105,6 +130,7 @@ def plot(df: pd.DataFrame, dataset: str, x: str, series, out_path: str):
         ax.get_xaxis().set_major_formatter(plt.ScalarFormatter())
 
     ax.set_xlabel(X_LABELS[x], color=TEXT_MUTED)
+    draw_lower_bound(ax, df, x)
     ax.set_ylabel("Kernel time (ms)", color=TEXT_MUTED)
     ax.set_title(f"{dataset}: kernel time vs. {X_LABELS[x].lower()}",
                  color=TEXT, loc="left", fontsize=11)
@@ -130,7 +156,7 @@ def main():
 
     for csv in csvs:
         dataset = os.path.basename(os.path.dirname(csv))
-        df = pd.read_csv(csv)
+        df = with_lower_bound(pd.read_csv(csv), csv)
         series = series_for(df)
         if not series:
             print(f"{dataset}: no kernel-time columns; skipped")

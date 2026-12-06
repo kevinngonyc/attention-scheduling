@@ -12,6 +12,9 @@ building the schedule, to show where scheduling cost is not amortized.
 Usage:
     python3 plot_total_times.py [data_dir] [--show]
 
+If lower_bound.py has written <dataset>/lower_bound.csv, its lb_kernel is drawn
+as a dashed "Lower bound" line (scheduling time is >= 0, so it bounds totals too).
+
 Figures are written next to each CSV as <dataset>/total_times_<x>.png.
 """
 
@@ -23,8 +26,8 @@ import matplotlib.pyplot as plt
 import pandas as pd
 
 from plot_kernel_times import (FALLBACK_COLORS, FALLBACK_MARKERS, SERIES_STYLE, TEXT,
-                               TEXT_MUTED, X_LABELS, X_VARS, ends_separated, is_varying,
-                               style_axes)
+                               TEXT_MUTED, X_LABELS, X_VARS, draw_lower_bound,
+                               ends_separated, is_varying, style_axes, with_lower_bound)
 
 SUFFIX = "_total"
 
@@ -69,6 +72,7 @@ def plot(df: pd.DataFrame, dataset: str, x: str, series, out_path: str):
         ax.get_xaxis().set_major_formatter(plt.ScalarFormatter())
 
     ax.set_xlabel(X_LABELS[x], color=TEXT_MUTED)
+    draw_lower_bound(ax, df, x)
     ax.set_ylabel("Total time: schedule + kernel (ms)", color=TEXT_MUTED)
     ax.set_title(f"{dataset}: total time vs. {X_LABELS[x].lower()}",
                  color=TEXT, loc="left", fontsize=11)
@@ -107,7 +111,7 @@ def main():
 
     for csv in csvs:
         dataset = os.path.basename(os.path.dirname(csv))
-        df = pd.read_csv(csv)
+        df = with_lower_bound(pd.read_csv(csv), csv)
         series = total_series(df)
         if not series:
             print(f"{dataset}: no *_total columns; skipped (rerun to regenerate the CSV)")
