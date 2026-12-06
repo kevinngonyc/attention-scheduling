@@ -78,6 +78,56 @@ __device__ __forceinline__ unsigned long long globalTimer() {
     return t;
 }
 
+__global__ void smAwareAttention(
+    const float* Q,
+    const float* K,
+    const float* V,
+    float* O,
+    const Tile* tiles,
+    const int* order,   // LPT order
+    int num_heavy,
+    int num_tiles,
+    int* state,         // [heavy_ctr, light_ctr, sm_slot[MAX_SMS]]
+    int* block_next,
+    SMInfo* sm_info = nullptr
+) {
+    __shared__ float K_shared[TILE_ROWS * HEAD_DIM];
+    __shared__ float V_shared[TILE_ROWS * HEAD_DIM];
+    int* heavy_ctr = &state[0];
+    int* light_ctr = &state[1];
+    int* sm_slot   = &state[2];
+
+    bool heavy_first = false;
+    if (threadIdx.x == 0) heavy_first = atomicAdd(&sm_slot[smid()], 1) == 0;
+
+    while (true) {
+        if (threadIdx.x == 0) {
+            int i = num_tiles;
+            for (int attempt = 0; attempt < 2; attempt++) {
+                bool take_heavy = (attempt == 0) == heavy_first;
+                if (take_heavy) {
+                    int h = atomicAdd(heavy_ctr, 1);
+                    if (h < num_heavy) { i = h; break; }
+                } else {
+                    int l = num_heavy + atomicAdd(light_ctr, 1);
+                    if (l < num_tiles) { i = l; break; }
+                }
+            }
+            block_next[blockIdx.x] = i;
+        }
+        __syncthreads();
+        int i = block_next[blockIdx.x];
+        if (i >= num_tiles) break;
+
+        Tile t = tiles[order[i]];
+        unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
+        processTile(Q, K, V, O, t, K_shared, V_shared);
+        __syncthreads();
+        if (sm_info != nullptr && threadIdx.x == 0)
+            sm_info[order[i]] = {(int)blockIdx.x, smid(), start, globalTimer()};
+    }
+}
+
 __global__ void onlineAttention(
     const float* Q,
     const float* K,
@@ -103,7 +153,6 @@ __global__ void onlineAttention(
         unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
         processTile(Q, K, V, O, t, K_shared, V_shared);
         __syncthreads();
-        // Indexed by tile id (order[i]), so trace rows line up with `tiles`.
         if (sm_info != nullptr && threadIdx.x == 0)
             sm_info[order[i]] = {(int)blockIdx.x, smid(), start, globalTimer()};
     }
@@ -133,8 +182,11 @@ __global__ void precomputedAttention(
     }
 }
 
-static void writeSMInfo(const std::vector<Tile>& tiles, const std::vector<SMInfo>& sm_info,
-                        const std::string& path) {
+static void writeSMInfo(const std::vector<Tile>& tiles, SMInfo* sm_info_data, const std::string& path) {
+    std::vector<SMInfo> sm_info(tiles.size());
+    cudaMemcpy(sm_info.data(), sm_info_data, sm_info.size() * sizeof(SMInfo), cudaMemcpyDeviceToHost);
+    cudaFree(sm_info_data);
+
     FILE* f = fopen(path.c_str(), "w");
     fprintf(f, "tile,block,smid,q_start,q_end,kv_start,kv_end,cost,start_ns,end_ns\n");
     for (size_t i = 0; i < tiles.size(); i++) {
@@ -145,80 +197,8 @@ static void writeSMInfo(const std::vector<Tile>& tiles, const std::vector<SMInfo
     fclose(f);
 }
 
-void runSMInfoAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& schedule, const std::string& path) {
-    Tile* tile_data;
-    size_t tile_bytes = tiles.size() * sizeof(Tile);
-    cudaMalloc(&tile_data, tile_bytes);
-    cudaMemcpy(tile_data, tiles.data(), tile_bytes, cudaMemcpyHostToDevice);
-
-    int* schedule_data;
-    size_t schedule_bytes = schedule.size() * sizeof(int);
-    cudaMalloc(&schedule_data, schedule_bytes);
-    cudaMemcpy(schedule_data, schedule.data(), schedule_bytes, cudaMemcpyHostToDevice);
-
-    int num_blocks = (int)schedule.size() - 1;
-    SMInfo* sm_info_data;
-    cudaMalloc(&sm_info_data, tiles.size() * sizeof(SMInfo));
-
-    // run kernel once for GPU clock ramp-up
-    precomputedAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, schedule_data, sm_info_data);
-    cudaDeviceSynchronize();
-
-    precomputedAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, schedule_data, sm_info_data);
-    cudaDeviceSynchronize();
-    
-    std::vector<SMInfo> sm_info(tiles.size());
-    cudaMemcpy(sm_info.data(), sm_info_data, sm_info.size() * sizeof(SMInfo), cudaMemcpyDeviceToHost);
-    writeSMInfo(tiles, sm_info, path);
-
-    cudaFree(tile_data);
-    cudaFree(schedule_data);
-    cudaFree(sm_info_data);
-}
-
-void runSMInfoOnline(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& order,
-                     int num_blocks, const std::string& path) {
-    int num_tiles = (int)tiles.size();
-
-    Tile* tile_data;
-    cudaMalloc(&tile_data, num_tiles * sizeof(Tile));
-    cudaMemcpy(tile_data, tiles.data(), num_tiles * sizeof(Tile), cudaMemcpyHostToDevice);
-
-    int* order_data;
-    cudaMalloc(&order_data, num_tiles * sizeof(int));
-    cudaMemcpy(order_data, order.data(), num_tiles * sizeof(int), cudaMemcpyHostToDevice);
-
-    int* counters;
-    cudaMalloc(&counters, 2 * sizeof(int));
-    cudaMemset(counters, 0, 2 * sizeof(int));
-
-    int* block_next;
-    cudaMalloc(&block_next, num_blocks * sizeof(int));
-
-    SMInfo* sm_info_data;
-    cudaMalloc(&sm_info_data, num_tiles * sizeof(SMInfo));
-
-    // run kernel once for GPU clock ramp-up
-    onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
-                                               num_tiles, &counters[0], block_next, sm_info_data);
-    cudaDeviceSynchronize();
-
-    onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
-                                               num_tiles, &counters[1], block_next, sm_info_data);
-    cudaDeviceSynchronize();
-
-    std::vector<SMInfo> sm_info(num_tiles);
-    cudaMemcpy(sm_info.data(), sm_info_data, num_tiles * sizeof(SMInfo), cudaMemcpyDeviceToHost);
-    writeSMInfo(tiles, sm_info, path);
-
-    cudaFree(tile_data);
-    cudaFree(order_data);
-    cudaFree(counters);
-    cudaFree(block_next);
-    cudaFree(sm_info_data);
-}
-
-float runPrecomputedAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& schedule) {
+float runPrecomputedAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& schedule,
+                              const std::string& sm_info_path) {
     Tile* tile_data;
     size_t tile_bytes = tiles.size() * sizeof(Tile);
     cudaMalloc(&tile_data, tile_bytes);
@@ -234,6 +214,14 @@ float runPrecomputedAttention(QKV* m, const std::vector<Tile>& tiles, const std:
     // run kernel once for GPU clock ramp-up
     precomputedAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, schedule_data);
     cudaDeviceSynchronize();
+
+    if (!sm_info_path.empty()) {
+        SMInfo* sm_info_data;
+        cudaMalloc(&sm_info_data, tiles.size() * sizeof(SMInfo));
+        precomputedAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, schedule_data, sm_info_data);
+        cudaDeviceSynchronize();
+        writeSMInfo(tiles, sm_info_data, sm_info_path);
+    }
 
     cudaEvent_t start, stop;
     cudaEventCreate(&start);
@@ -256,7 +244,8 @@ float runPrecomputedAttention(QKV* m, const std::vector<Tile>& tiles, const std:
     return ms / RUNS;
 }
 
-float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& order, int num_blocks) {
+float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& order, int num_blocks,
+                         const std::string& sm_info_path) {
     int num_tiles = (int)tiles.size();
     
     Tile* tile_data;
@@ -268,9 +257,10 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
     cudaMalloc(&order_data, num_tiles * sizeof(int));
     cudaMemcpy(order_data, order.data(), num_tiles * sizeof(int), cudaMemcpyHostToDevice);
 
+    // counters[0] warm-up, [1..RUNS] timed runs, [RUNS + 1] traced run
     int* counters;
-    cudaMalloc(&counters, (RUNS + 1) * sizeof(int));
-    cudaMemset(counters, 0, (RUNS + 1) * sizeof(int));
+    cudaMalloc(&counters, (RUNS + 2) * sizeof(int));
+    cudaMemset(counters, 0, (RUNS + 2) * sizeof(int));
 
     int* block_next;
     cudaMalloc(&block_next, num_blocks * sizeof(int));
@@ -278,6 +268,14 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
     // run kernel once for GPU clock ramp-up
     onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[0], block_next);
     cudaDeviceSynchronize();
+
+    if (!sm_info_path.empty()) {
+        SMInfo* sm_info_data;
+        cudaMalloc(&sm_info_data, num_tiles * sizeof(SMInfo));
+        onlineAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_tiles, &counters[RUNS + 1], block_next, sm_info_data);
+        cudaDeviceSynchronize();
+        writeSMInfo(tiles, sm_info_data, sm_info_path);
+    }
 
     cudaEvent_t start, stop;
     cudaEventCreate(&start);
@@ -299,6 +297,68 @@ float runOnlineAttention(QKV* m, const std::vector<Tile>& tiles, const std::vect
     cudaFree(order_data);
     cudaFree(counters);
     cudaFree(block_next);
+    return ms / RUNS;
+}
+
+float runSMAwareAttention(QKV* m, const std::vector<Tile>& tiles, const std::vector<int>& order, int num_blocks,
+                          const std::string& sm_info_path) {
+    int num_tiles = (int)tiles.size();
+    
+    Tile* tile_data;
+    size_t bytes = tiles.size() * sizeof(Tile);
+    cudaMalloc(&tile_data, bytes);
+    cudaMemcpy(tile_data, tiles.data(), bytes, cudaMemcpyHostToDevice);
+
+    int* order_data;
+    cudaMalloc(&order_data, num_tiles * sizeof(int));
+    cudaMemcpy(order_data, order.data(), num_tiles * sizeof(int), cudaMemcpyHostToDevice);
+
+    int* block_next;
+    cudaMalloc(&block_next, num_blocks * sizeof(int));
+
+    int dev;
+    cudaDeviceProp prop;
+    cudaGetDevice(&dev);
+    cudaGetDeviceProperties(&prop, dev);
+    int num_heavy = min(prop.multiProcessorCount, num_tiles);
+
+    const int STRIDE = 2 + prop.multiProcessorCount;
+    int* state;
+    cudaMalloc(&state, (RUNS + 2) * STRIDE * sizeof(int));   // + 1 for the traced run
+    cudaMemset(state, 0, (RUNS + 2) * STRIDE * sizeof(int));
+
+    // run kernel once for GPU clock ramp-up
+    smAwareAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_heavy, num_tiles, &state[0], block_next);
+    cudaDeviceSynchronize();
+
+    if (!sm_info_path.empty()) {
+        SMInfo* sm_info_data;
+        cudaMalloc(&sm_info_data, num_tiles * sizeof(SMInfo));
+        smAwareAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_heavy, num_tiles, &state[(RUNS + 1) * STRIDE], block_next, sm_info_data);
+        cudaDeviceSynchronize();
+        writeSMInfo(tiles, sm_info_data, sm_info_path);
+    }
+
+    cudaEvent_t start, stop;
+    cudaEventCreate(&start);
+    cudaEventCreate(&stop);
+
+    cudaEventRecord(start);
+    for (int r = 0; r < RUNS; r++)
+        smAwareAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data, num_heavy, num_tiles, &state[(r + 1) * STRIDE], block_next);
+    cudaEventRecord(stop);
+    cudaEventSynchronize(stop);
+
+    float ms;
+    cudaEventElapsedTime(&ms, start, stop);
+
+    cudaEventDestroy(start);
+    cudaEventDestroy(stop);
+
+    cudaFree(tile_data);
+    cudaFree(order_data);
+    cudaFree(block_next);
+    cudaFree(state);
     return ms / RUNS;
 }
 
