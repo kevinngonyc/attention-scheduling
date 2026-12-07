@@ -12,9 +12,9 @@ struct SMInfo {
 
 struct StealState {
     unsigned long long* word;  // [num_tiles]
-    int*   done;               // [num_tiles]
+    int* done;                 // [num_tiles]
     const int* slot;           // [num_tiles]
-    int*   board;              // [num_blocks]
+    int* board;                // [num_blocks]
     float* part_out;           // [num_slots][PMAX][TILE_ROWS][HEAD_DIM]
     float* part_ml;            // [num_slots][PMAX][TILE_ROWS][2]
 };
@@ -312,11 +312,14 @@ __global__ void stealingAttention(
 
         Tile t = tiles[ti];
         unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
-        processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
+        if (s.slot[ti] < 0)
+            processTile(Q, K, V, O, t, K_shared, V_shared);
+        else
+            processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
         if (threadIdx.x == 0 && idx == 0) s.board[blockIdx.x] = -1;   // owner done: take it off the board
         __syncthreads();
-        if (sm_info != nullptr && threadIdx.x == 0 && idx == 0)        // trace owners only
-            sm_info[ti] = {(int)blockIdx.x, smid(), start, globalTimer()};
+        if (sm_info != nullptr && threadIdx.x == 0)                    // one row per participant
+            sm_info[(size_t)ti * PMAX + idx] = {(int)blockIdx.x, smid(), start, globalTimer()};
     }
 }
 
@@ -424,17 +427,25 @@ __global__ void precomputedAttention(
     }
 }
 
-static void writeSMInfo(const std::vector<Tile>& tiles, SMInfo* sm_info_data, const std::string& path) {
-    std::vector<SMInfo> sm_info(tiles.size());
+static void writeSMInfo(const std::vector<Tile>& tiles, SMInfo* sm_info_data, const std::string& path,
+                        int per_tile = 1) {
+    std::vector<SMInfo> sm_info(tiles.size() * per_tile);
     cudaMemcpy(sm_info.data(), sm_info_data, sm_info.size() * sizeof(SMInfo), cudaMemcpyDeviceToHost);
     cudaFree(sm_info_data);
 
     FILE* f = fopen(path.c_str(), "w");
-    fprintf(f, "tile,block,smid,q_start,q_end,kv_start,kv_end,cost,start_ns,end_ns\n");
+    fprintf(f, "tile,block,smid,q_start,q_end,kv_start,kv_end,cost,start_ns,end_ns%s\n",
+            per_tile > 1 ? ",participant" : "");
     for (size_t i = 0; i < tiles.size(); i++) {
         const Tile& t = tiles[i];
-        fprintf(f, "%zu,%d,%d,%d,%d,%d,%d,%d,%llu,%llu\n", i, sm_info[i].block, sm_info[i].smid,
-                t.q_start, t.q_end, t.kv_start, t.kv_end, t.cost(), sm_info[i].start, sm_info[i].end);
+        for (int p = 0; p < per_tile; p++) {
+            const SMInfo& r = sm_info[i * per_tile + p];
+            if (per_tile > 1 && r.start == 0) continue;
+            fprintf(f, "%zu,%d,%d,%d,%d,%d,%d,%d,%llu,%llu", i, r.block, r.smid,
+                    t.q_start, t.q_end, t.kv_start, t.kv_end, t.cost(), r.start, r.end);
+            if (per_tile > 1) fprintf(f, ",%d", p);
+            fprintf(f, "\n");
+        }
     }
     fclose(f);
 }
@@ -662,13 +673,14 @@ float runStealingAttention(QKV* m, const std::vector<Tile>& tiles, const std::ve
 
     if (!sm_info_path.empty()) {
         SMInfo* sm_info_data;
-        cudaMalloc(&sm_info_data, num_tiles * sizeof(SMInfo));
+        cudaMalloc(&sm_info_data, (size_t)num_tiles * PMAX * sizeof(SMInfo));      // row per participant
+        cudaMemset(sm_info_data, 0, (size_t)num_tiles * PMAX * sizeof(SMInfo));    // start == 0 → unused
         s.word = &tile_word[(size_t)(RUNS + 1) * num_tiles];
         stealingAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
             num_tiles, &counters[RUNS + 1], s,
             block_next, block_chunk, sm_info_data);
         cudaDeviceSynchronize();
-        writeSMInfo(tiles, sm_info_data, sm_info_path);
+        writeSMInfo(tiles, sm_info_data, sm_info_path, PMAX);
     }
 
     cudaEvent_t start, stop;

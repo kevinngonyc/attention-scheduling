@@ -29,6 +29,7 @@ TRACE_RE = re.compile(r"sm_info_w_(\d+)_(\w+)\.csv$")
 LONG_COLOR = "#eb6834"
 OTHER_COLOR = "#2a78d6"
 SPLIT_COLOR = "#00b894"
+HELPER_COLOR = "#6a4ce2"
 TEXT = "#0b0b0b"
 TEXT_MUTED = "#52514e"
 GRID = "#e4e3df"
@@ -133,22 +134,34 @@ def plot_workload(data_dir: str, w: int, paths: dict):
                              sharex=True, dpi=150, squeeze=False)
     axes = axes[:, 0]
     lane_h = 1.0 / n_lanes
-    has_long = has_split = False
+    has_long = has_split = has_helper = False
     for ax, sched in zip(axes, schedules):
         df = traces[sched]
+        # stealing traces have one row per participant; participant > 0 is a helper
+        if "participant" in df.columns:
+            is_helper = df["participant"] > 0
+        else:
+            is_helper = pd.Series(False, index=df.index)
         # pieces of a split tile share their q_start; unsplit tiles have a unique one
-        is_piece = df.duplicated("q_start", keep=False)
-        whole = df[~is_piece]
-        long_mask = ~is_piece & (df["kv_len"] == whole["kv_len"].max()) & ~is_piece.any()
+        is_piece = df[~is_helper].duplicated("q_start", keep=False).reindex(df.index, fill_value=False)
+        whole = df[~is_piece & ~is_helper]
+        long_mask = ~is_piece & ~is_helper & (df["kv_len"] == whole["kv_len"].max()) & ~is_piece.any()
         summarize(sched, df, long_mask | is_piece)
+        if is_helper.any():
+            h = df[is_helper]
+            print(f"  {'':10s} helpers: {len(h)} joins on {h['tile'].nunique()} tiles, "
+                  f"first join={h['start_ms'].min():.3f} ms, "
+                  f"helper time={(h['end_ms'] - h['start_ms']).sum():.3f} block-ms")
         has_long |= bool(long_mask.any())
         has_split |= bool(is_piece.any())
+        has_helper |= bool(is_helper.any())
 
         y = df["smid"].map(row_of) + df["lane"] * lane_h
         dur = df["end_ms"] - df["start_ms"]
-        for sel, color in ((~is_piece & ~long_mask, OTHER_COLOR),
+        for sel, color in ((~is_piece & ~long_mask & ~is_helper, OTHER_COLOR),
                            (long_mask, LONG_COLOR),
-                           (is_piece, SPLIT_COLOR)):
+                           (is_piece, SPLIT_COLOR),
+                           (is_helper, HELPER_COLOR)):
             ax.barh(y[sel], dur[sel], left=df["start_ms"][sel],
                     height=lane_h * 0.85, align="edge", color=color,
                     edgecolor="white", linewidth=0.3)
@@ -167,10 +180,11 @@ def plot_workload(data_dir: str, w: int, paths: dict):
     axes[-1].set_xlim(0, xmax * 1.02)
     handles = ([Patch(color=LONG_COLOR, label="Longest tile")] if has_long else []) + \
               ([Patch(color=SPLIT_COLOR, label="Split piece")] if has_split else []) + \
+              ([Patch(color=HELPER_COLOR, label="Helper (stolen chunks)")] if has_helper else []) + \
               [Patch(color=OTHER_COLOR, label="Other tiles")]
     axes[0].legend(handles=handles,
                    frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
-                   bbox_to_anchor=(1, 1.12), ncol=3)
+                   bbox_to_anchor=(1, 1.12), ncol=len(handles))
     fig.suptitle(f"{os.path.basename(os.path.normpath(data_dir))} workload {w}: tiles per SM",
                  x=0.01, ha="left", color=TEXT, fontsize=12)
     fig.tight_layout()
