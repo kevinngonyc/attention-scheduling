@@ -22,16 +22,23 @@ std::vector<int> makeCuSeqlens(const std::vector<int>& seqlens) {
     return cu;
 }
 
-std::vector<std::vector<int>> readWorkloads(const std::string& path) {
+std::vector<std::vector<int>> readWorkloads(const std::string& path, std::vector<std::string>* labels) {
     std::ifstream f(path);
     std::vector<std::vector<int>> workloads;
-    std::string line;
+    std::string line, label;
     while (std::getline(f, line)) {
+        if (!line.empty() && line[0] == '#') {   // "# label" names the next workload
+            size_t p = line.find_first_not_of("# ");
+            label = p == std::string::npos ? "" : line.substr(p);
+            continue;
+        }
         std::istringstream nums(line);
         std::vector<int> seqlens;
         int len;
         while (nums >> len) seqlens.push_back(len);
         workloads.push_back(seqlens);
+        if (labels) labels->push_back(label);
+        label.clear();
     }
     return workloads;
 }

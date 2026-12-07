@@ -4,7 +4,8 @@
 One figure per dataset, one panel per workload. Each panel has one horizontal bar
 per schedule (named on the axis, value at the tip; the fastest value is bold) on
 its own x-scale, so small and large workloads are both readable. Panel titles give
-the workload's varying parameters (num_seqs, num_tiles, imbalance).
+the workload's label (what it tests, from the input file), or for older CSVs without
+one its varying parameters (num_seqs, num_tiles, imbalance).
 
 Every column that is not a parameter, "workload", *_sched (schedule-build time),
 *_total (schedule + kernel) or lb_kernel is treated as a schedule's kernel time,
@@ -32,7 +33,7 @@ from matplotlib.lines import Line2D
 from matplotlib.patches import Patch
 
 X_VARS = ["num_seqs", "num_tiles", "imbalance", "skew"]
-NON_SERIES = set(X_VARS) | {"workload", "lb_kernel"}
+NON_SERIES = set(X_VARS) | {"workload", "label", "lb_kernel"}
 # Categorical slots in fixed order (validated: CVD + normal-vision separation).
 SERIES_STYLE = {  # column -> (label, color)
     "naive": ("Naive", "#257de0"),
@@ -89,6 +90,8 @@ def with_lower_bound(df: pd.DataFrame, csv_path: str) -> pd.DataFrame:
 
 
 def panel_title(row: pd.Series, params) -> str:
+    if isinstance(row.get("label"), str) and row["label"]:
+        return f"w{int(row['workload'])} · {row['label']}"
     parts = [f"w{int(row['workload'])}"]
     for x in params:
         v = row[x]

@@ -42,7 +42,7 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
     std::filesystem::create_directories(output_dir);
 
     FILE* csv = fopen((output_dir + "/kernel_times.csv").c_str(), "w");
-    fprintf(csv, "workload,num_seqs,num_tiles,imbalance,"
+    fprintf(csv, "workload,label,num_seqs,num_tiles,imbalance,"
                  "naive,naive_sched,naive_total,"
                  "lpt,lpt_sched,lpt_total,"
                  "online,online_sched,online_total,"
@@ -50,7 +50,8 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
                  "sm_aware,sm_aware_sched,sm_aware_total,"
                  "stealing,stealing_sched,stealing_total\n");
 
-    std::vector<std::vector<int>> workloads = readWorkloads(input_path);
+    std::vector<std::string> labels;
+    std::vector<std::vector<int>> workloads = readWorkloads(input_path, &labels);
 
     for (size_t w = 0; w < workloads.size(); w++) {
         const std::vector<int>& seqlens = workloads[w];
@@ -168,9 +169,9 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         double stealing_total_time = printTimes("Stealing", stealing_kernel_time,
                                                 stealing_sched_time);
 
-        fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,"
+        fprintf(csv, "%zu,\"%s\",%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,"
                      "%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
-                w, seqlens.size(), tiles.size(), imbalance,
+                w, labels[w].c_str(), seqlens.size(), tiles.size(), imbalance,
                 naive_kernel_time, naive_sched_time, naive_total_time,
                 lpt_kernel_time, lpt_sched_time, lpt_total_time,
                 online_kernel_time, online_sched_time, online_total_time,

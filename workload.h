@@ -20,6 +20,6 @@ struct Tile {
 
 std::vector<Tile> makeTiles(const std::vector<int>& cu_seqlens);
 std::vector<int> makeCuSeqlens(const std::vector<int>& seqlens);
-std::vector<std::vector<int>> readWorkloads(const std::string& path);
+std::vector<std::vector<int>> readWorkloads(const std::string& path, std::vector<std::string>* labels = nullptr);
 std::vector<Tile> splitTiles(const std::vector<Tile>& tiles, int max_kv, int& num_groups, int& num_parts);
 int autoSplitKV(const std::vector<Tile>& tiles, int slots);

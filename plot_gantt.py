@@ -185,7 +185,13 @@ def plot_workload(data_dir: str, w: int, paths: dict):
     axes[0].legend(handles=handles,
                    frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
                    bbox_to_anchor=(1, 1.12), ncol=len(handles))
-    fig.suptitle(f"{os.path.basename(os.path.normpath(data_dir))} workload {w}: tiles per SM",
+    title = f"{os.path.basename(os.path.normpath(data_dir))} workload {w}"
+    kt = os.path.join(data_dir, "kernel_times.csv")
+    if os.path.exists(kt):
+        df_kt = pd.read_csv(kt)
+        if "label" in df_kt.columns and w in set(df_kt["workload"]):
+            title += f" ({df_kt.set_index('workload').at[w, 'label']})"
+    fig.suptitle(f"{title}: tiles per SM",
                  x=0.01, ha="left", color=TEXT, fontsize=12)
     fig.tight_layout()
     out = os.path.join(data_dir, f"gantt_w{w}.png")
