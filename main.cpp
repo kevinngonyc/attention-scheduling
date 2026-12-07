@@ -41,8 +41,7 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
                  "online,online_sched,online_total,"
                  "online_lpt,online_lpt_sched,online_lpt_total,"
                  "sm_aware,sm_aware_sched,sm_aware_total,"
-                 "stealing,stealing_sched,stealing_total,"
-                 "sm_aware_stealing,sm_aware_stealing_sched,sm_aware_stealing_total\n");
+                 "stealing,stealing_sched,stealing_total\n");
 
     std::vector<std::vector<int>> workloads = readWorkloads(input_path);
 
@@ -156,22 +155,15 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         double stealing_total_time = printTimes("Stealing", stealing_kernel_time,
                                                 stealing_sched_time);
 
-        double sm_steal_sched_time = online_lpt_sched_time;
-        float sm_steal_kernel_time = runStealingAttention(m, tiles, lpt_order, online_blocks,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_sm_aware_stealing.csv", true);
-        double sm_steal_total_time = printTimes("SM-Aware Stealing", sm_steal_kernel_time,
-                                                sm_steal_sched_time);
-
         fprintf(csv, "%zu,%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,"
-                     "%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
+                     "%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
                 w, seqlens.size(), tiles.size(), imbalance,
                 naive_kernel_time, naive_sched_time, naive_total_time,
                 lpt_kernel_time, lpt_sched_time, lpt_total_time,
                 online_kernel_time, online_sched_time, online_total_time,
                 online_lpt_kernel_time, online_lpt_sched_time, online_lpt_total_time,
                 sm_aware_kernel_time, sm_aware_sched_time, sm_aware_total_time,
-                stealing_kernel_time, stealing_sched_time, stealing_total_time,
-                sm_steal_kernel_time, sm_steal_sched_time, sm_steal_total_time);
+                stealing_kernel_time, stealing_sched_time, stealing_total_time);
 
         std::string qkv_output = output_dir + "/workload_" + std::to_string(w);
         std::filesystem::create_directories(qkv_output);
