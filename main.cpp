@@ -11,11 +11,18 @@
 #include "inspector.h"
 
 #define SCHED_RUNS 20
+#define REPEATS 5   // kernel-time rounds per workload; the CSV reports the median
 
 using Clock = std::chrono::steady_clock;
 
 static double elapsedMs(Clock::time_point t0) {
     return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+}
+
+static float median(std::vector<float> v) {
+    std::sort(v.begin(), v.end());
+    size_t n = v.size();
+    return n % 2 ? v[n / 2] : 0.5f * (v[n / 2 - 1] + v[n / 2]);
 }
 
 static double printTimes(const char* method, float kernel_ms, double sched_ms) {
@@ -85,10 +92,7 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         }
         naive_sched_time /= SCHED_RUNS;
         naive_sched_time += split_time;
-        float naive_kernel_time = runPrecomputedAttention(m, tiles, naive_schedule,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_naive.csv");
-        double naive_total_time = printTimes("Naive", naive_kernel_time, naive_sched_time);
-        
+
         int max_blocks = maxBlocks('p');
         printf("Max Blocks: %d\n", max_blocks);
         std::vector<Tile> lpt_tiles;
@@ -102,9 +106,6 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         }
         lpt_sched_time /= SCHED_RUNS;
         lpt_sched_time += split_time;
-        float lpt_kernel_time = runPrecomputedAttention(m, lpt_tiles, lpt_schedule,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_lpt.csv");
-        double lpt_total_time = printTimes("LPT", lpt_kernel_time, lpt_sched_time);
 
         max_blocks = maxBlocks('o');
         printf("Max Online Blocks: %d\n", max_blocks);
@@ -118,11 +119,7 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         }
         online_sched_time /= SCHED_RUNS;
         online_sched_time += split_time;
-
         int online_blocks = std::min(num_tiles, max_blocks);
-        float online_kernel_time = runOnlineAttention(m, tiles, index_order, online_blocks,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_online.csv");
-        double online_total_time = printTimes("Online", online_kernel_time, online_sched_time);
 
         std::vector<int> lpt_order;
         double online_lpt_sched_time = 0;
@@ -136,22 +133,38 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         }
         online_lpt_sched_time /= SCHED_RUNS;
         online_lpt_sched_time += split_time;
+        double sm_aware_sched_time = online_lpt_sched_time;
+        double stealing_sched_time = online_lpt_sched_time;   // same LPT order
 
-        float online_lpt_kernel_time = runOnlineAttention(m, tiles, lpt_order, online_blocks,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_online_lpt.csv");
+        // rounds of every policy, so a slow stretch on the GPU hits all of them; trace round 0 only
+        std::vector<float> naive_k, lpt_k, online_k, online_lpt_k, sm_aware_k, stealing_k;
+        for (int rep = 0; rep < REPEATS; rep++) {
+            auto trace = [&](const char* policy) {
+                return rep == 0 ? output_dir + "/sm_info_w_" + std::to_string(w) + "_" + policy + ".csv"
+                                : std::string();
+            };
+            naive_k.push_back(runPrecomputedAttention(m, tiles, naive_schedule, trace("naive")));
+            lpt_k.push_back(runPrecomputedAttention(m, lpt_tiles, lpt_schedule, trace("lpt")));
+            online_k.push_back(runOnlineAttention(m, tiles, index_order, online_blocks, trace("online")));
+            online_lpt_k.push_back(runOnlineAttention(m, tiles, lpt_order, online_blocks, trace("online_lpt")));
+            sm_aware_k.push_back(runSMAwareAttention(m, tiles, lpt_order, online_blocks, trace("sm_aware")));
+            stealing_k.push_back(runStealingAttention(m, tiles, lpt_order, online_blocks, trace("stealing")));
+        }
+
+        float naive_kernel_time = median(naive_k);
+        float lpt_kernel_time = median(lpt_k);
+        float online_kernel_time = median(online_k);
+        float online_lpt_kernel_time = median(online_lpt_k);
+        float sm_aware_kernel_time = median(sm_aware_k);
+        float stealing_kernel_time = median(stealing_k);
+
+        double naive_total_time = printTimes("Naive", naive_kernel_time, naive_sched_time);
+        double lpt_total_time = printTimes("LPT", lpt_kernel_time, lpt_sched_time);
+        double online_total_time = printTimes("Online", online_kernel_time, online_sched_time);
         double online_lpt_total_time = printTimes("Online LPT", online_lpt_kernel_time,
                                                   online_lpt_sched_time);
-
-
-        double sm_aware_sched_time = online_lpt_sched_time;
-        float sm_aware_kernel_time = runSMAwareAttention(m, tiles, lpt_order, online_blocks,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_sm_aware.csv");
         double sm_aware_total_time = printTimes("SM-Aware", sm_aware_kernel_time,
                                                 sm_aware_sched_time);
-
-        double stealing_sched_time = online_lpt_sched_time;   // same LPT order
-        float stealing_kernel_time = runStealingAttention(m, tiles, lpt_order, online_blocks,
-            output_dir + "/sm_info_w_" + std::to_string(w) + "_stealing.csv");
         double stealing_total_time = printTimes("Stealing", stealing_kernel_time,
                                                 stealing_sched_time);
 
