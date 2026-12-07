@@ -26,9 +26,11 @@ static double printTimes(const char* method, float kernel_ms, double sched_ms) {
     return total_ms;
 }
 
-void runInputFile(const std::string& input_path) {
+void runInputFile(const std::string& input_path, int split_kv) {
     printf("\n=== %s ===\n", input_path.c_str());
     std::string name = std::filesystem::path(input_path).stem().string();
+    if (split_kv != 0)
+        name += split_kv > 0 ? "_split" + std::to_string(split_kv) : "_splitauto";
     std::string output_dir = "data/" + name;
     std::filesystem::create_directories(output_dir);
 
@@ -57,6 +59,19 @@ void runInputFile(const std::string& input_path) {
         std::vector<int> cu_seqlens = makeCuSeqlens(seqlens);
         QKV* m = createQKV(cu_seqlens.data(), (int)seqlens.size());
         std::vector<Tile> tiles = makeTiles(cu_seqlens);
+
+        int num_groups = 0, num_parts = 0;
+        double split_time = 0;
+        if (split_kv != 0) {
+            Clock::time_point t0 = Clock::now();
+            int max_kv = split_kv > 0 ? split_kv : autoSplitKV(tiles, maxBlocks('o'));
+            tiles = splitTiles(tiles, max_kv, num_groups, num_parts);
+            split_time = elapsedMs(t0);
+            printf("Split: max %d keys -> %zu tiles (%d tiles split into %d pieces)\n",
+                   max_kv, tiles.size(), num_groups, num_parts);
+        }
+        setSplitBuffers(num_parts, num_groups);
+
         int num_tiles = (int)tiles.size();
 
         std::vector<int> naive_schedule;
@@ -67,6 +82,7 @@ void runInputFile(const std::string& input_path) {
             naive_sched_time += elapsedMs(t0);
         }
         naive_sched_time /= SCHED_RUNS;
+        naive_sched_time += split_time;
         float naive_kernel_time = runPrecomputedAttention(m, tiles, naive_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_naive.csv");
         double naive_total_time = printTimes("Naive", naive_kernel_time, naive_sched_time);
@@ -83,6 +99,7 @@ void runInputFile(const std::string& input_path) {
             lpt_sched_time += elapsedMs(t0);
         }
         lpt_sched_time /= SCHED_RUNS;
+        lpt_sched_time += split_time;
         float lpt_kernel_time = runPrecomputedAttention(m, lpt_tiles, lpt_schedule,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_lpt.csv");
         double lpt_total_time = printTimes("LPT", lpt_kernel_time, lpt_sched_time);
@@ -98,6 +115,7 @@ void runInputFile(const std::string& input_path) {
             online_sched_time += elapsedMs(t0);
         }
         online_sched_time /= SCHED_RUNS;
+        online_sched_time += split_time;
 
         int online_blocks = std::min(num_tiles, max_blocks);
         float online_kernel_time = runOnlineAttention(m, tiles, index_order, online_blocks,
@@ -115,6 +133,7 @@ void runInputFile(const std::string& input_path) {
             online_lpt_sched_time += elapsedMs(t0);
         }
         online_lpt_sched_time /= SCHED_RUNS;
+        online_lpt_sched_time += split_time;
 
         float online_lpt_kernel_time = runOnlineAttention(m, tiles, lpt_order, online_blocks,
             output_dir + "/sm_info_w_" + std::to_string(w) + "_online_lpt.csv");
@@ -141,15 +160,21 @@ void runInputFile(const std::string& input_path) {
         std::filesystem::create_directories(qkv_output);
         // saveQKV(m, qkv_output);
         freeQKV(m);
+        freeSplitBuffers();
     }
     fclose(csv);
 }
 
 int main(int argc, char** argv) {
     std::string input_path = "inputs";
+    int split_kv = 0;   // 0 = off, -1 = auto, >0 = max keys per piece
     for (int i = 1; i < argc; i++) {
         if (std::string(argv[i]) == "-i" && i + 1 < argc)
             input_path = argv[++i];
+        else if (std::string(argv[i]) == "-s" && i + 1 < argc) {
+            std::string v = argv[++i];
+            split_kv = (v == "auto") ? -1 : std::stoi(v);
+        }
     }
 
     namespace fs = std::filesystem;
@@ -174,6 +199,6 @@ int main(int argc, char** argv) {
     }
 
     for (const std::string& f : files)
-        runInputFile(f);
+        runInputFile(f, split_kv);
     return 0;
 }

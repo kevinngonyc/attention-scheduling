@@ -10,6 +10,32 @@ struct SMInfo {
     unsigned long long start, end;
 };
 
+__device__ float* g_part_out;   // [num_parts][TILE_ROWS][HEAD_DIM]
+__device__ float* g_part_ml;    // [num_parts][TILE_ROWS][2]    running max, weight sum per piece
+__device__ int*   g_done;       // [num_groups]
+static float* h_part_out = nullptr;
+static float* h_part_ml = nullptr;
+static int*   h_done = nullptr;
+
+void setSplitBuffers(int num_parts, int num_groups) {
+    h_part_out = nullptr; h_part_ml = nullptr; h_done = nullptr;
+    if (num_parts > 0) {
+        cudaMalloc(&h_part_out, (size_t)num_parts * TILE_ROWS * HEAD_DIM * sizeof(float));
+        cudaMalloc(&h_part_ml, (size_t)num_parts * TILE_ROWS * 2 * sizeof(float));
+        cudaMalloc(&h_done, num_groups * sizeof(int));
+        cudaMemset(h_done, 0, num_groups * sizeof(int));
+    }
+    cudaMemcpyToSymbol(g_part_out, &h_part_out, sizeof(float*));
+    cudaMemcpyToSymbol(g_part_ml, &h_part_ml, sizeof(float*));
+    cudaMemcpyToSymbol(g_done, &h_done, sizeof(int*));
+}
+
+void freeSplitBuffers() {
+    cudaFree(h_part_out);
+    cudaFree(h_part_ml);
+    cudaFree(h_done);
+}
+
 __device__ void processTile(
     const float* Q, 
     const float* K, 
@@ -61,9 +87,48 @@ __device__ void processTile(
         __syncthreads();
     }
 
-    if (active) 
+    if (t.num_splits == 1) {
+        if (active)
+            for (int d = 0; d < HEAD_DIM; d++)
+                O[row * HEAD_DIM + d] = out[d] / weight_sum;
+        return;
+    }
+
+    size_t slot = (size_t)t.part * TILE_ROWS + threadIdx.x;
+    if (active) {
+        for (int d = 0; d < HEAD_DIM; d++) g_part_out[slot * HEAD_DIM + d] = out[d];
+        g_part_ml[slot * 2] = max_score;
+        g_part_ml[slot * 2 + 1] = weight_sum;
+    }
+    __threadfence();
+    __syncthreads();
+    
+        int last = 0;
+    if (threadIdx.x == 0) {
+        last = atomicAdd(&g_done[t.group], 1) == t.num_splits - 1;
+        if (last) __threadfence();
+    }
+    if (!__syncthreads_or(last)) return; // __syncthreads_or broadcasts thread 0's answer
+
+    if (active) {
+        int first = t.part - t.split;
+        float m = -INFINITY;
+        for (int s = 0; s < t.num_splits; s++)
+            m = fmaxf(m, g_part_ml[((size_t)(first + s) * TILE_ROWS + threadIdx.x) * 2]);
+
+        float l = 0.0f;
+        for (int d = 0; d < HEAD_DIM; d++) out[d] = 0.0f;
+        for (int s = 0; s < t.num_splits; s++) {
+            size_t ps = (size_t)(first + s) * TILE_ROWS + threadIdx.x;
+            float w = expf(g_part_ml[ps * 2] - m);
+            l += g_part_ml[ps * 2 + 1] * w;
+            for (int d = 0; d < HEAD_DIM; d++)
+                out[d] += g_part_out[ps * HEAD_DIM + d] * w;
+        }
         for (int d = 0; d < HEAD_DIM; d++)
-            O[row * HEAD_DIM + d] = out[d] / weight_sum;
+            O[row * HEAD_DIM + d] = out[d] / l;
+    }
+    if (threadIdx.x == 0) g_done[t.group] = 0;
 }
 
 __device__ __forceinline__ int smid() {

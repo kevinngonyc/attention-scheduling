@@ -85,7 +85,7 @@ def bounds_for(traces: dict, num_sms: int, slots: int):
         df["share_ms"] = sm_time_share(df)
         df["dur_ms"] = df["end_ms"] - df["start_ms"]
         frames[p] = df
-    per_tile = pd.concat(frames.values()).groupby("q_start")
+    per_tile = pd.concat(frames.values()).groupby(["q_start", "kv_start"])
     share = per_tile["share_ms"].min()
     w = np.sort(per_tile["dur_ms"].min().to_numpy())[::-1]
 

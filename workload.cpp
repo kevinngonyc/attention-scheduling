@@ -1,5 +1,6 @@
 #include <fstream>
 #include <sstream>
+#include <algorithm>
 #include "workload.h"
 #include "config.h"
 
@@ -33,4 +34,34 @@ std::vector<std::vector<int>> readWorkloads(const std::string& path) {
         workloads.push_back(seqlens);
     }
     return workloads;
+}
+
+std::vector<Tile> splitTiles(const std::vector<Tile>& tiles, int max_kv, int& num_groups, int& num_parts) {
+    std::vector<Tile> out;
+    num_groups = num_parts = 0;
+    int max_tiles = std::max(1, max_kv / TILE_ROWS);
+    for (const Tile& t : tiles) {
+        int kv_tiles = t.cost();
+        int n = (kv_tiles + max_tiles - 1) / max_tiles;
+        if (n <= 1) { out.push_back(t); continue; }
+        for (int s = 0; s < n; s++) {
+            Tile p = t;
+            p.kv_start = t.kv_start + (int)((long)kv_tiles * s / n) * TILE_ROWS;
+            p.kv_end = (s == n - 1) ? t.kv_end : t.kv_start + (int)((long)kv_tiles * (s + 1) / n) * TILE_ROWS;
+            p.num_splits = n;
+            p.split = s;
+            p.part = num_parts + s;
+            p.group = num_groups;
+            out.push_back(p);
+        }
+        num_parts += n;
+        num_groups++;
+    }
+    return out;
+}
+
+int autoSplitKV(const std::vector<Tile>& tiles, int slots) {
+    long total = 0;
+    for (const Tile& t : tiles) total += t.cost();
+    return (int)std::max(1L, (total + slots - 1) / slots) * TILE_ROWS;
 }

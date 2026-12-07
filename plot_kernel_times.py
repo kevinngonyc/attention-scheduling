@@ -1,48 +1,56 @@
 #!/usr/bin/env python3
-"""Plot kernel times per schedule from data/*/kernel_times.csv.
+"""Bar charts of kernel time per schedule from data/*/kernel_times.csv.
 
-Every column that is not an x-variable, "workload", *_sched (schedule-build time)
-or *_total (schedule + kernel) is treated as a schedule's
-kernel time and drawn as its own line, so new schedules need no script changes
-(add an entry to SERIES_STYLE to give one a nicer label or fixed color).
+One figure per dataset, one panel per workload. Each panel has one horizontal bar
+per schedule (named on the axis, value at the tip; the fastest value is bold) on
+its own x-scale, so small and large workloads are both readable. Panel titles give
+the workload's varying parameters (num_seqs, num_tiles, imbalance).
 
-For each dataset, one figure is produced per x-variable (num_seqs, num_tiles,
-imbalance) that actually varies. A variable is skipped when a single value accounts
-for more than MODE_THRESHOLD of the rows (e.g. num_seqs = 64 in every row).
+Every column that is not a parameter, "workload", *_sched (schedule-build time),
+*_total (schedule + kernel) or lb_kernel is treated as a schedule's kernel time,
+so new schedules need no script changes (add an entry to SERIES_STYLE to give
+one a nicer label or fixed color).
+
+If lower_bound.py has written <dataset>/lower_bound.csv, its lb_kernel is drawn
+as a dashed "Lower bound" line in each panel.
 
 Usage:
     python3 plot_kernel_times.py [data_dir] [--show]
 
-If lower_bound.py has written <dataset>/lower_bound.csv, its lb_kernel is drawn
-as a dashed "Lower bound" line.
-
-Figures are written next to each CSV as <dataset>/kernel_times_<x>.png.
+Figures are written next to each CSV as <dataset>/kernel_times.png.
 """
 
 import argparse
 import glob
+import math
 import os
 
 import matplotlib.pyplot as plt
+import numpy as np
 import pandas as pd
+from matplotlib.lines import Line2D
+from matplotlib.patches import Patch
 
 X_VARS = ["num_seqs", "num_tiles", "imbalance", "skew"]
 NON_SERIES = set(X_VARS) | {"workload", "lb_kernel"}
-SERIES_STYLE = {  # column -> (label, color, marker)
-    "naive": ("Naive", "#2a78d6", "o"),
-    "lpt": ("LPT", "#eb6834", "s"),
-    "online": ("Online", "#1baa7a", "^"),
-    "online_lpt": ("Online LPT", "#8a5cd1", "D"),
+# Categorical slots in fixed order (validated: CVD + normal-vision separation).
+SERIES_STYLE = {  # column -> (label, color)
+    "naive": ("Naive", "#257de0"),
+    "lpt": ("LPT", "#f47230"),
+    "online": ("Online", "#00b894"),
+    "online_lpt": ("Online LPT", "#f2a600"),
+    "sm_aware": ("SM-Aware", "#ee7fac"),
 }
-FALLBACK_COLORS = ["#d6457a", "#b08a00", "#3b9fbf", "#7a7a7a"]
-FALLBACK_MARKERS = ["v", "P", "X", "*"]
-MODE_THRESHOLD = 0.5  # skip x if the most common value covers > this fraction
-X_LABELS = {"num_seqs": "Number of sequences", "num_tiles": "Number of tiles",
-            "imbalance": "Imbalance (max / mean sequence length)", "skew": "Skew"}
+FALLBACK_COLORS = ["#008a17", "#6a4ce2", "#ec4647"]
+MODE_THRESHOLD = 0.5  # a parameter "varies" unless one value covers > this fraction
+X_LABELS = {"num_seqs": "seqs", "num_tiles": "tiles", "imbalance": "imbalance", "skew": "skew"}
 
-TEXT = "#0b0b0b"
-TEXT_MUTED = "#52514e"
+TEXT = "#191919"
+TEXT_MUTED = "#666666"
 GRID = "#e4e3df"
+LB_COLOR = "#52514e"
+LB_COL = "lb_kernel"
+NCOLS = 3
 
 
 def is_varying(col: pd.Series) -> bool:
@@ -54,7 +62,7 @@ def is_varying(col: pd.Series) -> bool:
 
 
 def series_for(df: pd.DataFrame):
-    """(column, label, color, marker) for each kernel-time column, in CSV order."""
+    """(column, label, color) for each kernel-time column, in CSV order."""
     series, extra = [], 0
     for col in df.columns:
         if (col in NON_SERIES or col.endswith(("_sched", "_total"))
@@ -64,25 +72,13 @@ def series_for(df: pd.DataFrame):
             series.append((col, *SERIES_STYLE[col]))
         else:
             series.append((col, col.replace("_", " ").title(),
-                           FALLBACK_COLORS[extra % len(FALLBACK_COLORS)],
-                           FALLBACK_MARKERS[extra % len(FALLBACK_MARKERS)]))
+                           FALLBACK_COLORS[extra % len(FALLBACK_COLORS)]))
             extra += 1
     return series
 
 
-def ends_separated(ends, y_span, min_gap=0.06) -> bool:
-    """True when every pair of line ends is at least min_gap * y_span apart."""
-    ends = sorted(ends)
-    return all((b - a) / y_span > min_gap for a, b in zip(ends, ends[1:]))
-
-
-LB_COL = "lb_kernel"
-LB_COLOR = "#52514e"
-
-
 def with_lower_bound(df: pd.DataFrame, csv_path: str) -> pd.DataFrame:
-    """Add the lb_kernel column from lower_bound.csv next to csv_path, if present
-    (written by lower_bound.py)."""
+    """Add the lb_kernel column from lower_bound.csv next to csv_path, if present."""
     lb_path = os.path.join(os.path.dirname(csv_path), "lower_bound.csv")
     if not os.path.exists(lb_path) or "workload" not in df.columns:
         return df
@@ -92,53 +88,91 @@ def with_lower_bound(df: pd.DataFrame, csv_path: str) -> pd.DataFrame:
     return df.merge(lb[["workload", LB_COL]], on="workload", how="left")
 
 
-def draw_lower_bound(ax, df: pd.DataFrame, x: str):
-    if LB_COL in df.columns and df[LB_COL].notna().any():
-        ax.plot(df[x], df[LB_COL], color=LB_COLOR, linewidth=1.3, linestyle="--",
-                label="Lower bound")
+def panel_title(row: pd.Series, params) -> str:
+    parts = [f"w{int(row['workload'])}"]
+    for x in params:
+        v = row[x]
+        parts.append(f"{X_LABELS[x]} {v:.1f}" if x in ("imbalance", "skew") else
+                     f"{int(v)} {X_LABELS[x]}")
+    return " · ".join(parts)
 
 
 def style_axes(ax):
-    for side in ("top", "right"):
+    for side in ("top", "right", "left"):
         ax.spines[side].set_visible(False)
-    for side in ("left", "bottom"):
-        ax.spines[side].set_color(GRID)
-    ax.tick_params(colors=TEXT_MUTED, length=0)
-    ax.grid(axis="y", color=GRID, linewidth=0.8)
+    ax.spines["bottom"].set_color(GRID)
+    ax.tick_params(colors=TEXT_MUTED, length=0, labelsize=8)
+    ax.grid(axis="x", color=GRID, linewidth=0.8)
     ax.set_axisbelow(True)
+    ax.xaxis.set_major_locator(plt.MaxNLocator(4))
 
 
-def plot(df: pd.DataFrame, dataset: str, x: str, series, out_path: str):
-    df = df.sort_values(x)
-    fig, ax = plt.subplots(figsize=(6.4, 4.2), dpi=150)
-    cols = [c for c, _, _, _ in series]
-    y_span = max(df[cols].max().max(), 1e-9)
-    # Direct-label line ends only when they won't collide (legend covers the rest)
-    label_ends = ends_separated([df[c].iloc[-1] for c in cols], y_span)
-    for col, label, color, marker in series:
-        ax.plot(df[x], df[col], color=color, linewidth=2, marker=marker,
-                markersize=6, markeredgecolor="white", markeredgewidth=1.2,
-                label=label)
-        if label_ends:
-            ax.annotate(label, (df[x].iloc[-1], df[col].iloc[-1]),
-                        xytext=(6, 0), textcoords="offset points",
-                        va="center", color=TEXT, fontsize=9)
+def plot_bars(df: pd.DataFrame, dataset: str, series, what: str, out_path: str,
+              seg_col=None):
+    """One panel per workload, one horizontal bar per series.
 
-    if x == "num_seqs" and df[x].min() > 0 and df[x].max() / df[x].min() >= 8:
-        ax.set_xscale("log", base=2)
-        ax.set_xticks(sorted(df[x].unique()))
-        ax.get_xaxis().set_major_formatter(plt.ScalarFormatter())
+    series: (method, label, color); the bar length is df[method_col(method)].
+    seg_col(method) -> optional column whose value is drawn as a hatched segment
+    at the end of the bar (e.g. schedule time inside total time)."""
+    params = [x for x in X_VARS if x in df.columns and is_varying(df[x])]
+    df = df.sort_values("workload").reset_index(drop=True)
+    n, k = len(df), len(series)
+    ncols = min(n, NCOLS)
+    nrows = math.ceil(n / ncols)
+    fig, axes = plt.subplots(nrows, ncols, figsize=(3.6 * ncols, 0.45 + 0.36 * k * nrows + 0.5 * nrows),
+                             dpi=150, squeeze=False, sharey=True)
+    y = np.arange(k)
+    bar_h = min(0.7, 0.7)
 
-    ax.set_xlabel(X_LABELS[x], color=TEXT_MUTED)
-    draw_lower_bound(ax, df, x)
-    ax.set_ylabel("Kernel time (ms)", color=TEXT_MUTED)
-    ax.set_title(f"{dataset}: kernel time vs. {X_LABELS[x].lower()}",
-                 color=TEXT, loc="left", fontsize=11)
-    ax.set_ylim(bottom=0)
-    ax.margins(x=0.08)
-    style_axes(ax)
-    ax.legend(frameon=False, labelcolor=TEXT, loc="best")
-    fig.tight_layout()
+    for idx, (ax, (_, row)) in enumerate(zip(axes.flat, df.iterrows())):
+        vals = np.array([row[c] for c, _, _ in series], dtype=float)
+        colors = [color for _, _, color in series]
+        if seg_col is not None:
+            segs = np.array([row.get(seg_col(c), 0.0) for c, _, _ in series], dtype=float)
+            segs = np.nan_to_num(segs)
+            ax.barh(y, vals - segs, height=bar_h, color=colors, edgecolor="white", linewidth=1)
+            ax.barh(y, segs, left=vals - segs, height=bar_h, color=colors, edgecolor="white",
+                    linewidth=1, hatch="////", alpha=0.55)
+        else:
+            ax.barh(y, vals, height=bar_h, color=colors, edgecolor="white", linewidth=1)
+
+        lb = row.get(LB_COL, np.nan)
+        if not np.isnan(lb):
+            ax.axvline(lb, color=LB_COLOR, linestyle="--", linewidth=1.2)
+
+        best = np.nanmin(vals)
+        xmax = np.nanmax(np.append(vals, lb if not np.isnan(lb) else 0))
+        for yi, v in zip(y, vals):
+            if np.isnan(v):
+                continue
+            ax.text(v + xmax * 0.02, yi, f"{v:.3f}", va="center", fontsize=7.5, color=TEXT,
+                    fontweight="bold" if v == best else "normal")
+        ax.set_xlim(0, xmax * 1.28)
+        ax.set_title(panel_title(row, params), loc="left", fontsize=9, color=TEXT)
+        style_axes(ax)
+        if idx // ncols == nrows - 1 or idx + ncols >= n:
+            ax.set_xlabel(f"{what} (ms)", color=TEXT_MUTED, fontsize=8)
+
+    axes[0, 0].set_yticks(y)
+    axes[0, 0].set_yticklabels([label for _, label, _ in series])
+    axes[0, 0].invert_yaxis()
+    for ax in axes.flat[n:]:
+        ax.set_visible(False)
+
+    handles = []
+    if seg_col is not None:
+        handles += [Patch(facecolor=TEXT_MUTED, label="Kernel"),
+                    Patch(facecolor=TEXT_MUTED, hatch="////", alpha=0.55, edgecolor="white",
+                          label="Schedule construction")]
+    if LB_COL in df.columns and df[LB_COL].notna().any():
+        handles.append(Line2D([], [], color=LB_COLOR, linestyle="--", linewidth=1.2,
+                              label="Lower bound"))
+    fig.suptitle(f"{dataset}: {what.lower()} per workload (lower is better; fastest in bold)",
+                 x=0.01, ha="left", color=TEXT, fontsize=11)
+    if handles:
+        fig.legend(handles=handles, loc="upper right", frameon=False, fontsize=8,
+                   labelcolor=TEXT, ncol=len(handles))
+    fig.tight_layout(rect=(0, 0, 1, 0.97 if nrows > 1 else 0.93))
     fig.savefig(out_path)
     plt.close(fig)
 
@@ -161,20 +195,14 @@ def main():
         if not series:
             print(f"{dataset}: no kernel-time columns; skipped")
             continue
-        xs = [x for x in X_VARS if x in df.columns and is_varying(df[x])]
-        skipped = [x for x in X_VARS if x in df.columns and x not in xs]
-        print(f"{dataset}: plotting {[c for c, *_ in series]} vs. {xs or 'nothing'}"
-              + (f" (skipped {skipped})" if skipped else ""))
-        for x in xs:
-            out = os.path.join(os.path.dirname(csv), f"kernel_times_{x}.png")
-            plot(df, dataset, x, series, out)
-            print(f"  wrote {out}")
+        out = os.path.join(os.path.dirname(csv), "kernel_times.png")
+        plot_bars(df, dataset, series, "Kernel time", out)
+        print(f"{dataset}: wrote {out}")
 
     if args.show:
-        for png in sorted(glob.glob(os.path.join(args.data_dir, "*", "kernel_times_*.png"))):
-            img = plt.imread(png)
-            plt.figure(figsize=(6.4, 4.2))
-            plt.imshow(img)
+        for png in sorted(glob.glob(os.path.join(args.data_dir, "*", "kernel_times.png"))):
+            plt.figure(figsize=(10, 6))
+            plt.imshow(plt.imread(png))
             plt.axis("off")
         plt.show()
 
