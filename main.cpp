@@ -26,12 +26,12 @@ static double printTimes(const char* method, float kernel_ms, double sched_ms) {
     return total_ms;
 }
 
-void runInputFile(const std::string& input_path, int split_kv) {
+void runInputFile(const std::string& input_path, int split_kv, const std::string& output_root) {
     printf("\n=== %s ===\n", input_path.c_str());
     std::string name = std::filesystem::path(input_path).stem().string();
     if (split_kv != 0)
         name += split_kv > 0 ? "_split" + std::to_string(split_kv) : "_splitauto";
-    std::string output_dir = "data/" + name;
+    std::string output_dir = output_root + "/" + name;
     std::filesystem::create_directories(output_dir);
 
     FILE* csv = fopen((output_dir + "/kernel_times.csv").c_str(), "w");
@@ -165,15 +165,34 @@ void runInputFile(const std::string& input_path, int split_kv) {
     fclose(csv);
 }
 
+static void printUsage(const char* prog) {
+    printf("Usage: %s [-i <file|dir>] [-o <dir>] [-s <0|auto|N>] [-h]\n"
+           "  -i <file|dir>  workload file, or directory of .txt files (default: inputs)\n"
+           "  -o <dir>       output root; results go in <dir>/<input name>[_split...] (default: data)\n"
+           "  -s <0|auto|N>  split KV: 0 = off (default), auto = by SM slots, N = max keys per piece\n"
+           "  -h             show this help\n", prog);
+}
+
 int main(int argc, char** argv) {
     std::string input_path = "inputs";
+    std::string output_root = "data";
     int split_kv = 0;   // 0 = off, -1 = auto, >0 = max keys per piece
     for (int i = 1; i < argc; i++) {
-        if (std::string(argv[i]) == "-i" && i + 1 < argc)
+        std::string arg = argv[i];
+        if (arg == "-h" || arg == "--help") {
+            printUsage(argv[0]);
+            return 0;
+        } else if (arg == "-i" && i + 1 < argc)
             input_path = argv[++i];
-        else if (std::string(argv[i]) == "-s" && i + 1 < argc) {
+        else if (arg == "-o" && i + 1 < argc)
+            output_root = argv[++i];
+        else if (arg == "-s" && i + 1 < argc) {
             std::string v = argv[++i];
             split_kv = (v == "auto") ? -1 : std::stoi(v);
+        } else {
+            fprintf(stderr, "Unknown or incomplete argument: %s\n", argv[i]);
+            printUsage(argv[0]);
+            return 1;
         }
     }
 
@@ -199,6 +218,6 @@ int main(int argc, char** argv) {
     }
 
     for (const std::string& f : files)
-        runInputFile(f, split_kv);
+        runInputFile(f, split_kv, output_root);
     return 0;
 }
