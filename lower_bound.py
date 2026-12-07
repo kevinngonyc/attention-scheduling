@@ -81,6 +81,8 @@ def bounds_for(traces: dict, num_sms: int, slots: int):
     """(lb, {bound name: value}, {policy: makespan ms}) for one workload."""
     frames = {}
     for p, path in traces.items():
+        if p == "stealing":  # traces owners only; helped tiles look shorter than their work
+            continue
         df = load(path).reset_index(drop=True)
         df["share_ms"] = sm_time_share(df)
         df["dur_ms"] = df["end_ms"] - df["start_ms"]

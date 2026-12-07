@@ -10,12 +10,26 @@ struct SMInfo {
     unsigned long long start, end;
 };
 
+struct StealState {
+    unsigned long long* word;  // [num_tiles]
+    int*   done;               // [num_tiles]
+    const int* slot;           // [num_tiles]
+    int*   board;              // [num_blocks]
+    float* part_out;           // [num_slots][PMAX][TILE_ROWS][HEAD_DIM]
+    float* part_ml;            // [num_slots][PMAX][TILE_ROWS][2]
+};
+
 __device__ float* g_part_out;   // [num_parts][TILE_ROWS][HEAD_DIM]
 __device__ float* g_part_ml;    // [num_parts][TILE_ROWS][2]    running max, weight sum per piece
 __device__ int*   g_done;       // [num_groups]
 static float* h_part_out = nullptr;
 static float* h_part_ml = nullptr;
 static int*   h_done = nullptr;
+
+__device__ __forceinline__ int numChunks(const Tile& t) {
+    int kv_blocks = (t.kv_end - t.kv_start + TILE_ROWS - 1) / TILE_ROWS;
+    return (kv_blocks + CHUNK - 1) / CHUNK;
+}
 
 __device__ __forceinline__ void loadQ(const float* Q, int row, bool active, float* q) {
     float scale = 1.0f / sqrtf((float)HEAD_DIM);
@@ -124,6 +138,45 @@ void freeSplitBuffers() {
     cudaFree(h_done);
 }
 
+__device__ int tryJoin(unsigned long long* word, int nchunks) {
+    unsigned long long w = *(volatile unsigned long long*)word;
+    while ((int)(w & 0xffffffffull) + MIN_STEAL <= nchunks && (int)(w >> 32) < PMAX - 1) {
+        unsigned long long prev = atomicCAS(word, w, w + (1ull << 32));
+        if (prev == w) return (int)(w >> 32) + 1;
+        w = prev;   
+    }
+    return -1;
+}
+
+__device__ int findAndJoin(const Tile* tiles, const StealState& s, int num_blocks, int* idx_out) {
+    const unsigned FULL = 0xffffffffu;
+    int lane = threadIdx.x;
+    while (true) {
+        int best_rem = 0, best_ti = -1;
+        for (int b = lane; b < num_blocks; b += 32) {
+            int ti = ((volatile int*)s.board)[b];
+            if (ti < 0) continue;
+            unsigned long long w = ((volatile unsigned long long*)s.word)[ti];
+            int rem = numChunks(tiles[ti]) - (int)(w & 0xffffffffull);
+            if ((int)(w >> 32) < PMAX - 1 && (rem > best_rem || (rem == best_rem && ti > best_ti))) {
+                best_rem = rem; best_ti = ti;
+            }
+        }
+        for (int off = 16; off > 0; off >>= 1) {   // warp-wide argmax (ties → larger ti, so all lanes agree)
+            int r = __shfl_xor_sync(FULL, best_rem, off);
+            int t = __shfl_xor_sync(FULL, best_ti, off);
+            if (r > best_rem || (r == best_rem && t > best_ti)) { best_rem = r; best_ti = t; }
+        }
+        if (best_rem < MIN_STEAL) return -1;
+
+        int idx = -1;
+        if (lane == 0) idx = tryJoin(&s.word[best_ti], numChunks(tiles[best_ti]));
+        idx = __shfl_sync(FULL, idx, 0);
+        if (idx > 0) { *idx_out = idx; return best_ti; }
+        // lost a race → rescan
+    }
+}
+
 __device__ void processTile(const float* Q, const float* K, const float* V, float* O,
                             const Tile& t, float* K_shared, float* V_shared) {
     int row = t.q_start + threadIdx.x;
@@ -141,8 +194,7 @@ __device__ void processTile(const float* Q, const float* K, const float* V, floa
 
 __device__ void processTileChunked(
     const float* Q, const float* K, const float* V, float* O, const Tile& t,
-    unsigned long long* word,
-    int* chunk_next,
+    int ti, int idx, const StealState& s, int* box,
     float* K_shared, float* V_shared
 ) {
     int row = t.q_start + threadIdx.x;
@@ -153,18 +205,61 @@ __device__ void processTileChunked(
     float max_score = -INFINITY, weight_sum = 0.0f, out[HEAD_DIM];
     for (int d = 0; d < HEAD_DIM; d++) out[d] = 0.0f;
 
-    int nchunks = (t.cost() + CHUNK - 1) / CHUNK;
+    int nchunks = numChunks(t);
+    int helpers;
     while (true) {
-        if (threadIdx.x == 0)
-            *chunk_next = (int)(atomicAdd(word, 1ull) & 0xffffffffull);
+        if (threadIdx.x == 0) {
+            unsigned long long old = atomicAdd(&s.word[ti], 1ull);
+            box[0] = (int)(old & 0xffffffffull);   // my chunk
+            box[1] = (int)(old >> 32);             // helpers so far
+        }
         __syncthreads();
-        int c = *chunk_next;
-        if (c >= nchunks) break;
-
+        int c = box[0];
+        if (c >= nchunks) { 
+            helpers = box[1]; 
+            break; 
+        }
         int lo = t.kv_start + c * CHUNK * TILE_ROWS;
         int hi = min(lo + CHUNK * TILE_ROWS, t.kv_end);
         accumulateKV(K, V, q, active, lo, hi, K_shared, V_shared,
-                     max_score, weight_sum, out);   // its trailing __syncthreads protects chunk_box
+                     max_score, weight_sum, out);
+    }
+
+    int P = helpers + 1;
+    if (P > 1) {
+        size_t base = (size_t)s.slot[ti] * PMAX * TILE_ROWS;
+        size_t me = base + (size_t)idx * TILE_ROWS + threadIdx.x;
+        if (active) {
+            for (int d = 0; d < HEAD_DIM; d++) s.part_out[me * HEAD_DIM + d] = out[d];
+            s.part_ml[me * 2] = max_score;
+            s.part_ml[me * 2 + 1] = weight_sum;
+        }
+        __threadfence();
+        __syncthreads();
+        int last = 0;
+        if (threadIdx.x == 0) {
+            last = atomicAdd(&s.done[ti], 1) == P - 1;
+            if (last) __threadfence();
+        }
+        if (!__syncthreads_or(last)) return;
+
+        if (active) {
+            float M = -INFINITY;
+            for (int p = 0; p < P; p++)
+                M = fmaxf(M, s.part_ml[(base + (size_t)p * TILE_ROWS + threadIdx.x) * 2]);
+            float L = 0.0f;
+            for (int d = 0; d < HEAD_DIM; d++) out[d] = 0.0f;
+            for (int p = 0; p < P; p++) {
+                size_t ps = base + (size_t)p * TILE_ROWS + threadIdx.x;
+                float w = expf(s.part_ml[ps * 2] - M);   // 0 for a helper that got no chunks
+                L += s.part_ml[ps * 2 + 1] * w;
+                for (int d = 0; d < HEAD_DIM; d++)
+                    out[d] += s.part_out[ps * HEAD_DIM + d] * w;
+            }
+            max_score = M;
+            weight_sum = L;
+        }
+        if (threadIdx.x == 0) s.done[ti] = 0;
     }
     finishTile(O, t, row, active, max_score, weight_sum, out);
 }
@@ -184,28 +279,43 @@ __device__ __forceinline__ unsigned long long globalTimer() {
 __global__ void stealingAttention(
     const float* Q, const float* K, const float* V, float* O,
     const Tile* tiles, const int* order, int num_tiles,
-    int* counter,
-    unsigned long long* tile_word,
+    int* counter, StealState s,
     int* block_next,
-    int* block_chunk,
+    int* block_box,                  // [num_blocks][4]: [0] chunk, [1] helpers, [2] my index
     SMInfo* sm_info = nullptr
 ) {
     __shared__ float K_shared[TILE_ROWS * HEAD_DIM];
     __shared__ float V_shared[TILE_ROWS * HEAD_DIM];
+    int* box = &block_box[4 * blockIdx.x];
+    bool queue_empty = false;
 
     while (true) {
-        if (threadIdx.x == 0) block_next[blockIdx.x] = atomicAdd(counter, 1);
+        if (threadIdx.x < 32) {
+            int ti = -1, idx = 0;
+            if (threadIdx.x == 0 && !queue_empty) {
+                int i = atomicAdd(counter, 1);
+                if (i < num_tiles) ti = order[i];
+                else queue_empty = true;
+            }
+            ti = __shfl_sync(0xffffffffu, ti, 0);
+            if (ti >= 0) {
+                if (threadIdx.x == 0 && s.slot[ti] >= 0) s.board[blockIdx.x] = ti;
+            } else {
+                ti = findAndJoin(tiles, s, gridDim.x, &idx);
+            }
+            if (threadIdx.x == 0) { block_next[blockIdx.x] = ti; box[2] = idx; }
+        }
         __syncthreads();
-        int i = block_next[blockIdx.x];
-        if (i >= num_tiles) break;
+        int ti = block_next[blockIdx.x];
+        int idx = box[2];
+        if (ti < 0) break;
 
-        int ti = order[i];
         Tile t = tiles[ti];
         unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
-        processTileChunked(Q, K, V, O, t, &tile_word[ti], &block_chunk[blockIdx.x],
-                           K_shared, V_shared);
+        processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
+        if (threadIdx.x == 0 && idx == 0) s.board[blockIdx.x] = -1;   // owner done: take it off the board
         __syncthreads();
-        if (sm_info != nullptr && threadIdx.x == 0)
+        if (sm_info != nullptr && threadIdx.x == 0 && idx == 0)        // trace owners only
             sm_info[ti] = {(int)blockIdx.x, smid(), start, globalTimer()};
     }
 }
@@ -515,22 +625,47 @@ float runStealingAttention(QKV* m, const std::vector<Tile>& tiles, const std::ve
     cudaMalloc(&tile_word, (size_t)(RUNS + 2) * num_tiles * sizeof(unsigned long long));
     cudaMemset(tile_word, 0, (size_t)(RUNS + 2) * num_tiles * sizeof(unsigned long long));
 
-    int* block_chunk;
-    cudaMalloc(&block_chunk, num_blocks * sizeof(int));
-
     int* block_next;
     cudaMalloc(&block_next, num_blocks * sizeof(int));
 
+    std::vector<int> slot(num_tiles, -1);
+    int num_slots = 0;
+    for (int i = 0; i < num_tiles; i++)
+        if ((tiles[i].cost() + CHUNK - 1) / CHUNK > MIN_STEAL) slot[i] = num_slots++;
+
+    int* slot_data;
+    cudaMalloc(&slot_data, num_tiles * sizeof(int));
+    cudaMemcpy(slot_data, slot.data(), num_tiles * sizeof(int), cudaMemcpyHostToDevice);
+
+    float *part_out, *part_ml;
+    cudaMalloc(&part_out, (size_t)num_slots * PMAX * TILE_ROWS * HEAD_DIM * sizeof(float));
+    cudaMalloc(&part_ml,  (size_t)num_slots * PMAX * TILE_ROWS * 2 * sizeof(float));
+
+    int* done;
+    cudaMalloc(&done, num_tiles * sizeof(int));
+    cudaMemset(done, 0, num_tiles * sizeof(int));
+
+    int* board;
+    cudaMalloc(&board, num_blocks * sizeof(int));
+    cudaMemset(board, 0xff, num_blocks * sizeof(int));
+
+    int* block_chunk;   // [num_blocks][4] mailbox: chunk, helpers, participant index
+    cudaMalloc(&block_chunk, 4 * num_blocks * sizeof(int));
+
+    StealState s{nullptr, done, slot_data, board, part_out, part_ml};
+
     // run kernel once for GPU clock ramp-up
+    s.word = &tile_word[0];
     stealingAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
-        num_tiles, &counters[0], &tile_word[0], block_next, block_chunk);
+        num_tiles, &counters[0], s, block_next, block_chunk);
     cudaDeviceSynchronize();
 
     if (!sm_info_path.empty()) {
         SMInfo* sm_info_data;
         cudaMalloc(&sm_info_data, num_tiles * sizeof(SMInfo));
+        s.word = &tile_word[(size_t)(RUNS + 1) * num_tiles];
         stealingAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
-            num_tiles, &counters[RUNS + 1], &tile_word[(size_t)(RUNS + 1) * num_tiles],
+            num_tiles, &counters[RUNS + 1], s,
             block_next, block_chunk, sm_info_data);
         cudaDeviceSynchronize();
         writeSMInfo(tiles, sm_info_data, sm_info_path);
@@ -542,8 +677,9 @@ float runStealingAttention(QKV* m, const std::vector<Tile>& tiles, const std::ve
 
     cudaEventRecord(start);
     for (int r = 0; r < RUNS; r++) {
+        s.word = &tile_word[(size_t)(r + 1) * num_tiles];
         stealingAttention<<<num_blocks, TILE_ROWS>>>(m->q, m->k, m->v, m->o, tile_data, order_data,
-            num_tiles, &counters[r + 1], &tile_word[(size_t)(r + 1) * num_tiles],
+            num_tiles, &counters[r + 1], s,
             block_next, block_chunk);
     }
     cudaEventRecord(stop);
@@ -561,6 +697,11 @@ float runStealingAttention(QKV* m, const std::vector<Tile>& tiles, const std::ve
     cudaFree(block_next);
     cudaFree(tile_word);
     cudaFree(block_chunk);
+    cudaFree(slot_data);
+    cudaFree(part_out);
+    cudaFree(part_ml);
+    cudaFree(done);
+    cudaFree(board);
     return ms / RUNS;
 }
 
