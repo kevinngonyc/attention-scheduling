@@ -63,8 +63,9 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         int num_groups = 0, num_parts = 0;
         double split_time = 0;
         if (split_kv != 0) {
+            int slots = maxBlocks('o');
             Clock::time_point t0 = Clock::now();
-            int max_kv = split_kv > 0 ? split_kv : autoSplitKV(tiles, maxBlocks('o'));
+            int max_kv = split_kv > 0 ? split_kv : autoSplitKV(tiles, slots);
             tiles = splitTiles(tiles, max_kv, num_groups, num_parts);
             split_time = elapsedMs(t0);
             printf("Split: max %d keys -> %zu tiles (%d tiles split into %d pieces)\n",

@@ -28,6 +28,7 @@ SCHEDULE_LABELS = {"naive": "Naive", "lpt": "LPT", "online": "Online",
 TRACE_RE = re.compile(r"sm_info_w_(\d+)_(\w+)\.csv$")
 LONG_COLOR = "#eb6834"
 OTHER_COLOR = "#2a78d6"
+SPLIT_COLOR = "#00b894"
 TEXT = "#0b0b0b"
 TEXT_MUTED = "#52514e"
 GRID = "#e4e3df"
@@ -134,13 +135,18 @@ def plot_workload(data_dir: str, w: int, paths: dict):
     lane_h = 1.0 / n_lanes
     for ax, sched in zip(axes, schedules):
         df = traces[sched]
-        long_mask = df["kv_len"] == max_kv
-        summarize(sched, df, long_mask)
+        # pieces of a split tile share their q_start; unsplit tiles have a unique one
+        is_piece = df.duplicated("q_start", keep=False)
+        whole = df[~is_piece]
+        long_mask = ~is_piece & (df["kv_len"] == whole["kv_len"].max())
+        summarize(sched, df, long_mask | is_piece)
 
         y = df["smid"].map(row_of) + df["lane"] * lane_h
-        for is_long, color in ((False, OTHER_COLOR), (True, LONG_COLOR)):
-            sel = long_mask == is_long
-            ax.barh(y[sel], (df["end_ms"] - df["start_ms"])[sel], left=df["start_ms"][sel],
+        dur = df["end_ms"] - df["start_ms"]
+        for sel, color in ((~is_piece & ~long_mask, OTHER_COLOR),
+                           (long_mask, LONG_COLOR),
+                           (is_piece, SPLIT_COLOR)):
+            ax.barh(y[sel], dur[sel], left=df["start_ms"][sel],
                     height=lane_h * 0.85, align="edge", color=color,
                     edgecolor="white", linewidth=0.3)
 
@@ -156,10 +162,11 @@ def plot_workload(data_dir: str, w: int, paths: dict):
 
     axes[-1].set_xlabel("Time since first tile start (ms)", color=TEXT_MUTED)
     axes[-1].set_xlim(0, xmax * 1.02)
-    axes[0].legend(handles=[Patch(color=LONG_COLOR, label=f"Long-sequence tile (kv={max_kv})"),
+    axes[0].legend(handles=[Patch(color=LONG_COLOR, label="Longest unsplit tile"),
+                            Patch(color=SPLIT_COLOR, label="Split piece"),
                             Patch(color=OTHER_COLOR, label="Other tiles")],
                    frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
-                   bbox_to_anchor=(1, 1.12), ncol=2)
+                   bbox_to_anchor=(1, 1.12), ncol=3)
     fig.suptitle(f"{os.path.basename(os.path.normpath(data_dir))} workload {w}: tiles per SM",
                  x=0.01, ha="left", color=TEXT, fontsize=12)
     fig.tight_layout()
