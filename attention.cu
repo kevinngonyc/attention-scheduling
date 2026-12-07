@@ -312,10 +312,7 @@ __global__ void stealingAttention(
 
         Tile t = tiles[ti];
         unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
-        if (s.slot[ti] < 0)
-            processTile(Q, K, V, O, t, K_shared, V_shared);
-        else
-            processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
+        processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
         if (threadIdx.x == 0 && idx == 0) s.board[blockIdx.x] = -1;   // owner done: take it off the board
         __syncthreads();
         if (sm_info != nullptr && threadIdx.x == 0)                    // one row per participant
