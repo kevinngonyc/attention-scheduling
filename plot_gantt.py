@@ -133,13 +133,16 @@ def plot_workload(data_dir: str, w: int, paths: dict):
                              sharex=True, dpi=150, squeeze=False)
     axes = axes[:, 0]
     lane_h = 1.0 / n_lanes
+    has_long = has_split = False
     for ax, sched in zip(axes, schedules):
         df = traces[sched]
         # pieces of a split tile share their q_start; unsplit tiles have a unique one
         is_piece = df.duplicated("q_start", keep=False)
         whole = df[~is_piece]
-        long_mask = ~is_piece & (df["kv_len"] == whole["kv_len"].max())
+        long_mask = ~is_piece & (df["kv_len"] == whole["kv_len"].max()) & ~is_piece.any()
         summarize(sched, df, long_mask | is_piece)
+        has_long |= bool(long_mask.any())
+        has_split |= bool(is_piece.any())
 
         y = df["smid"].map(row_of) + df["lane"] * lane_h
         dur = df["end_ms"] - df["start_ms"]
@@ -162,9 +165,10 @@ def plot_workload(data_dir: str, w: int, paths: dict):
 
     axes[-1].set_xlabel("Time since first tile start (ms)", color=TEXT_MUTED)
     axes[-1].set_xlim(0, xmax * 1.02)
-    axes[0].legend(handles=[Patch(color=LONG_COLOR, label="Longest unsplit tile"),
-                            Patch(color=SPLIT_COLOR, label="Split piece"),
-                            Patch(color=OTHER_COLOR, label="Other tiles")],
+    handles = ([Patch(color=LONG_COLOR, label="Longest tile")] if has_long else []) + \
+              ([Patch(color=SPLIT_COLOR, label="Split piece")] if has_split else []) + \
+              [Patch(color=OTHER_COLOR, label="Other tiles")]
+    axes[0].legend(handles=handles,
                    frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
                    bbox_to_anchor=(1, 1.12), ncol=3)
     fig.suptitle(f"{os.path.basename(os.path.normpath(data_dir))} workload {w}: tiles per SM",
