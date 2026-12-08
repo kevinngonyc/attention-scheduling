@@ -280,12 +280,12 @@ __global__ void stealingAttention(
     const Tile* tiles, const int* order, int num_tiles,
     int* counter, StealState s,
     int* block_next,
-    int* block_box,                  // [num_blocks][4]: [0] chunk, [1] helpers, [2] my index
+    int* block_box, // [num_blocks][3]: [0] chunk, [1] helpers, [2] my index
     SMInfo* sm_info = nullptr
 ) {
     __shared__ float K_shared[TILE_ROWS * HEAD_DIM];
     __shared__ float V_shared[TILE_ROWS * HEAD_DIM];
-    int* box = &block_box[4 * blockIdx.x];
+    int* box = &block_box[3 * blockIdx.x];
     bool queue_empty = false;
 
     while (true) {
@@ -302,7 +302,10 @@ __global__ void stealingAttention(
             } else {
                 ti = findAndJoin(tiles, s, gridDim.x, &idx);
             }
-            if (threadIdx.x == 0) { block_next[blockIdx.x] = ti; box[2] = idx; }
+            if (threadIdx.x == 0) { 
+                block_next[blockIdx.x] = ti; 
+                box[2] = idx; 
+            }
         }
         __syncthreads();
         int ti = block_next[blockIdx.x];
@@ -312,9 +315,9 @@ __global__ void stealingAttention(
         Tile t = tiles[ti];
         unsigned long long start = (sm_info != nullptr) ? globalTimer() : 0;
         processTileChunked(Q, K, V, O, t, ti, idx, s, box, K_shared, V_shared);
-        if (threadIdx.x == 0 && idx == 0) s.board[blockIdx.x] = -1;   // owner done: take it off the board
+        if (threadIdx.x == 0 && idx == 0) s.board[blockIdx.x] = -1;
         __syncthreads();
-        if (sm_info != nullptr && threadIdx.x == 0)                    // one row per participant
+        if (sm_info != nullptr && threadIdx.x == 0)
             sm_info[(size_t)ti * PMAX + idx] = {(int)blockIdx.x, smid(), start, globalTimer()};
     }
 }
@@ -656,8 +659,8 @@ float runStealingAttention(QKV* m, const std::vector<Tile>& tiles, const std::ve
     cudaMalloc(&board, num_blocks * sizeof(int));
     cudaMemset(board, 0xff, num_blocks * sizeof(int));
 
-    int* block_chunk;   // [num_blocks][4] mailbox: chunk, helpers, participant index
-    cudaMalloc(&block_chunk, 4 * num_blocks * sizeof(int));
+    int* block_chunk;   // [num_blocks][3] mailbox: chunk, helpers, participant index
+    cudaMalloc(&block_chunk, 3 * num_blocks * sizeof(int));
 
     StealState s{nullptr, done, slot_data, board, part_out, part_ml};
 

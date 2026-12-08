@@ -40,6 +40,9 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
         name += split_kv > 0 ? "_split" + std::to_string(split_kv) : "_splitauto";
     std::string output_dir = output_root + "/" + name;
     std::filesystem::create_directories(output_dir);
+    for (const auto& e : std::filesystem::directory_iterator(output_dir))   // drop traces of older runs
+        if (e.path().filename().string().rfind("sm_info_w_", 0) == 0)
+            std::filesystem::remove(e.path());
 
     FILE* csv = fopen((output_dir + "/kernel_times.csv").c_str(), "w");
     fprintf(csv, "workload,label,num_seqs,num_tiles,imbalance,"
@@ -48,7 +51,10 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
                  "online,online_sched,online_total,"
                  "online_lpt,online_lpt_sched,online_lpt_total,"
                  "sm_aware,sm_aware_sched,sm_aware_total,"
-                 "stealing,stealing_sched,stealing_total\n");
+                 "stealing,stealing_sched,stealing_total,"
+                 "naive_min,naive_max,lpt_min,lpt_max,online_min,online_max,"
+                 "online_lpt_min,online_lpt_max,sm_aware_min,sm_aware_max,"
+                 "stealing_min,stealing_max\n");
 
     std::vector<std::string> labels;
     std::vector<std::vector<int>> workloads = readWorkloads(input_path, &labels);
@@ -170,7 +176,7 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
                                                 stealing_sched_time);
 
         fprintf(csv, "%zu,\"%s\",%zu,%zu,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,"
-                     "%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f\n",
+                     "%.3f,%.6f,%.3f,%.3f,%.6f,%.3f,%.3f,%.6f,%.3f",
                 w, labels[w].c_str(), seqlens.size(), tiles.size(), imbalance,
                 naive_kernel_time, naive_sched_time, naive_total_time,
                 lpt_kernel_time, lpt_sched_time, lpt_total_time,
@@ -178,6 +184,11 @@ void runInputFile(const std::string& input_path, int split_kv, const std::string
                 online_lpt_kernel_time, online_lpt_sched_time, online_lpt_total_time,
                 sm_aware_kernel_time, sm_aware_sched_time, sm_aware_total_time,
                 stealing_kernel_time, stealing_sched_time, stealing_total_time);
+        for (const auto* k : {&naive_k, &lpt_k, &online_k, &online_lpt_k, &sm_aware_k, &stealing_k}) {
+            auto [lo, hi] = std::minmax_element(k->begin(), k->end());   // spread of the REPEATS rounds
+            fprintf(csv, ",%.3f,%.3f", *lo, *hi);
+        }
+        fprintf(csv, "\n");
 
         std::string qkv_output = output_dir + "/workload_" + std::to_string(w);
         std::filesystem::create_directories(qkv_output);

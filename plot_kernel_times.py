@@ -13,7 +13,8 @@ so new schedules need no script changes (add an entry to SERIES_STYLE to give
 one a nicer label or fixed color).
 
 If lower_bound.py has written <dataset>/lower_bound.csv, its lb_kernel is drawn
-as a dashed "Lower bound" line in each panel.
+as a dashed "Lower bound" line in each panel. Bars are medians of repeated runs; when
+the CSV has <schedule>_min / _max columns, whiskers show that min..max range.
 
 Usage:
     python3 plot_kernel_times.py [data_dir] [--show]
@@ -66,7 +67,7 @@ def series_for(df: pd.DataFrame):
     """(column, label, color) for each kernel-time column, in CSV order."""
     series, extra = [], 0
     for col in df.columns:
-        if (col in NON_SERIES or col.endswith(("_sched", "_total"))
+        if (col in NON_SERIES or col.endswith(("_sched", "_total", "_min", "_max"))
                 or not pd.api.types.is_numeric_dtype(df[col])):
             continue
         if col in SERIES_STYLE:
@@ -98,6 +99,16 @@ def panel_title(row: pd.Series, params) -> str:
         parts.append(f"{X_LABELS[x]} {v:.1f}" if x in ("imbalance", "skew") else
                      f"{int(v)} {X_LABELS[x]}")
     return " · ".join(parts)
+
+
+def spread(row: pd.Series, col: str):
+    """(below, above) the bar's value: the min..max of the repeated kernel runs, or (0, 0).
+    A *_total bar is shifted by its (fixed) schedule time, so it uses the kernel's spread."""
+    method = col[: -len("_total")] if col.endswith("_total") else col
+    lo, hi, mid = row.get(f"{method}_min"), row.get(f"{method}_max"), row.get(method)
+    if lo is None or hi is None or mid is None or pd.isna(lo) or pd.isna(hi):
+        return 0.0, 0.0
+    return max(mid - lo, 0.0), max(hi - mid, 0.0)
 
 
 def style_axes(ax):
@@ -139,16 +150,20 @@ def plot_bars(df: pd.DataFrame, dataset: str, series, what: str, out_path: str,
         else:
             ax.barh(y, vals, height=bar_h, color=colors, edgecolor="white", linewidth=1)
 
+        err = np.array([spread(row, c) for c, _, _ in series]).T   # 2 x k
+        if err.any():
+            ax.errorbar(vals, y, xerr=err, fmt="none", ecolor=TEXT, elinewidth=1, capsize=2.5)
+
         lb = row.get(LB_COL, np.nan)
         if not np.isnan(lb):
             ax.axvline(lb, color=LB_COLOR, linestyle="--", linewidth=1.2)
 
         best = np.nanmin(vals)
-        xmax = np.nanmax(np.append(vals, lb if not np.isnan(lb) else 0))
-        for yi, v in zip(y, vals):
+        xmax = np.nanmax(np.append(vals + err[1], lb if not np.isnan(lb) else 0))
+        for yi, v, e in zip(y, vals, err[1]):
             if np.isnan(v):
                 continue
-            ax.text(v + xmax * 0.02, yi, f"{v:.3f}", va="center", fontsize=7.5, color=TEXT,
+            ax.text(v + e + xmax * 0.02, yi, f"{v:.3f}", va="center", fontsize=7.5, color=TEXT,
                     fontweight="bold" if v == best else "normal")
         ax.set_xlim(0, xmax * 1.28)
         ax.set_title(panel_title(row, params), loc="left", fontsize=9, color=TEXT)
@@ -170,6 +185,9 @@ def plot_bars(df: pd.DataFrame, dataset: str, series, what: str, out_path: str,
     if LB_COL in df.columns and df[LB_COL].notna().any():
         handles.append(Line2D([], [], color=LB_COLOR, linestyle="--", linewidth=1.2,
                               label="Lower bound"))
+    if any(c.endswith("_min") for c in df.columns):
+        handles.append(Line2D([], [], color=TEXT, linewidth=1, marker="|", markersize=6,
+                              label="Min–max of runs"))
     fig.suptitle(f"{dataset}: {what.lower()} per workload (lower is better; fastest in bold)",
                  x=0.01, ha="left", color=TEXT, fontsize=11)
     if handles:
