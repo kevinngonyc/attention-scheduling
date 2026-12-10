@@ -1,0 +1,60 @@
+\begin{tabular}{llrrrrrr}
+\toprule
+Set & Workload & Naive & LPT & Online & Online LPT & SM-Aware & Stealing \\
+\midrule
+Ascending & long seq 256 tok & 0.76 & 0.76 & 0.75 & \textbf{0.84} & \textbf{0.84} & 0.78 \\
+ & long seq 512 tok & 0.65 & 0.72 & 0.65 & 0.84 & \textbf{0.85} & 0.78 \\
+ & long seq 1024 tok & 0.55 & 0.73 & 0.52 & 0.77 & \textbf{0.86} & 0.72 \\
+ & long seq 2048 tok & 0.69 & 0.89 & 0.57 & 0.75 & \textbf{0.93} & 0.91 \\
+ & long seq 4096 tok & 0.64 & 0.75 & 0.64 & 0.75 & 0.75 & \textbf{0.88} \\
+ & long seq 8192 tok & 0.94 & 0.91 & 0.93 & 0.97 & 0.97 & \textbf{1.04} \\
+\midrule
+Descending & long seq 256 tok & \textbf{0.90} & 0.78 & 0.88 & 0.88 & 0.88 & 0.81 \\
+ & long seq 512 tok & \textbf{0.90} & 0.76 & 0.87 & 0.87 & 0.88 & 0.81 \\
+ & long seq 1024 tok & 0.81 & 0.78 & 0.79 & 0.79 & \textbf{0.90} & 0.75 \\
+ & long seq 2048 tok & 0.78 & 0.93 & 0.78 & 0.78 & \textbf{0.96} & 0.93 \\
+ & long seq 4096 tok & 0.84 & 0.84 & 0.84 & 0.84 & 0.84 & \textbf{0.93} \\
+ & long seq 8192 tok & 1.00 & 0.92 & 0.99 & 0.99 & 0.99 & \textbf{1.09} \\
+\midrule
+Shuffled & long seq 2048 tok, order 0 & 0.66 & 0.92 & 0.66 & 0.77 & \textbf{0.95} & 0.93 \\
+ & long seq 2048 tok, order 1 & 0.60 & \textbf{0.89} & 0.62 & 0.69 & 0.83 & 0.84 \\
+ & long seq 2048 tok, order 2 & 0.60 & 0.85 & 0.64 & 0.77 & \textbf{0.95} & 0.85 \\
+ & long seq 8192 tok, order 0 & 0.96 & 0.85 & 0.88 & 0.91 & 0.91 & \textbf{1.02} \\
+ & long seq 8192 tok, order 1 & 0.87 & 0.83 & 0.87 & 0.95 & \textbf{0.97} & 0.96 \\
+ & long seq 8192 tok, order 2 & 0.90 & 0.86 & 0.89 & 0.94 & 0.92 & \textbf{1.06} \\
+\midrule
+Count & 1 long seq(s), 23 long tiles & 0.62 & 0.89 & 0.55 & 0.75 & \textbf{0.91} & 0.83 \\
+ & 2 long seq(s), 46 long tiles & 0.59 & 0.75 & 0.55 & 0.78 & \textbf{0.87} & 0.74 \\
+ & 3 long seq(s), 69 long tiles & 0.68 & 0.73 & 0.67 & 0.87 & \textbf{0.88} & 0.80 \\
+ & 4 long seq(s), 92 long tiles & 0.79 & 0.74 & 0.78 & \textbf{0.87} & \textbf{0.87} & 0.81 \\
+ & 5 long seq(s), 115 long tiles & 0.75 & 0.82 & 0.74 & \textbf{0.91} & \textbf{0.91} & 0.84 \\
+ & 6 long seq(s), 138 long tiles & 0.76 & 0.76 & 0.76 & \textbf{0.87} & \textbf{0.87} & 0.80 \\
+\midrule
+Grain & 1 $\times$ 4096 tok & 0.65 & 0.77 & 0.65 & 0.76 & 0.76 & \textbf{0.89} \\
+ & 4 $\times$ 2048 tok & 0.80 & 0.82 & 0.79 & \textbf{0.96} & 0.95 & 0.87 \\
+ & 16 $\times$ 1024 tok & 0.77 & 0.75 & 0.76 & \textbf{0.88} & \textbf{0.88} & 0.82 \\
+ & 64 $\times$ 512 tok & 0.84 & 0.75 & 0.83 & \textbf{0.88} & \textbf{0.88} & 0.81 \\
+\midrule
+Lognormal & $\sigma$ = 0.75, seed 0 & 0.85 & 0.73 & 0.83 & \textbf{0.87} & \textbf{0.87} & 0.80 \\
+ & $\sigma$ = 0.75, seed 1 & 0.84 & 0.74 & 0.83 & \textbf{0.86} & \textbf{0.86} & 0.80 \\
+ & $\sigma$ = 0.75, seed 2 & 0.84 & 0.73 & 0.84 & 0.87 & \textbf{0.88} & 0.80 \\
+ & $\sigma$ = 1.5, seed 0 & 0.85 & 0.72 & 0.84 & \textbf{0.87} & \textbf{0.87} & 0.78 \\
+ & $\sigma$ = 1.5, seed 1 & \textbf{0.86} & 0.73 & 0.85 & 0.85 & 0.85 & 0.78 \\
+ & $\sigma$ = 1.5, seed 2 & 0.86 & 0.72 & 0.86 & \textbf{0.88} & \textbf{0.88} & 0.81 \\
+\midrule
+Balanced & 16 seqs & 0.76 & 0.69 & 0.79 & \textbf{0.82} & \textbf{0.82} & 0.77 \\
+ & 32 seqs & 0.81 & 0.74 & 0.82 & \textbf{0.83} & 0.82 & 0.77 \\
+ & 64 seqs & \textbf{0.84} & 0.75 & 0.82 & \textbf{0.84} & \textbf{0.84} & 0.77 \\
+ & 128 seqs & \textbf{0.88} & 0.72 & 0.87 & \textbf{0.88} & 0.87 & 0.81 \\
+\midrule
+Off-by-one & 512 $\times$ 64 tok & \textbf{0.85} & 0.82 & \textbf{0.85} & \textbf{0.85} & \textbf{0.85} & 0.80 \\
+ & 512 $\times$ 65 tok & \textbf{0.84} & 0.71 & 0.83 & 0.83 & 0.83 & 0.77 \\
+ & 256 $\times$ 128 tok & \textbf{0.87} & 0.77 & 0.86 & 0.86 & 0.86 & 0.81 \\
+ & 256 $\times$ 129 tok & \textbf{0.87} & 0.83 & 0.86 & 0.86 & 0.86 & 0.80 \\
+ & 64 $\times$ 512 tok & 0.83 & 0.73 & \textbf{0.84} & \textbf{0.84} & \textbf{0.84} & 0.83 \\
+ & 64 $\times$ 513 tok & 0.89 & 0.78 & \textbf{0.90} & \textbf{0.90} & \textbf{0.90} & 0.81 \\
+ & 128 $\times$ 128 tok + 128 $\times$ 65 tok & \textbf{0.86} & 0.77 & 0.84 & 0.84 & 0.83 & 0.78 \\
+\midrule
+\multicolumn{2}{l}{Mean (all 45 workloads)} & 0.79 & 0.79 & 0.78 & 0.85 & \textbf{0.88} & 0.84 \\
+\bottomrule
+\end{tabular}

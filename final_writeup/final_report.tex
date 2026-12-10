@@ -1,0 +1,391 @@
+\documentclass[11pt]{article}
+\usepackage{amsmath, amsfonts, amsthm, amssymb}  % Some math symbols
+\usepackage{mathtools} % defines \coloneqq
+\usepackage{enumerate}
+\usepackage{fullpage}
+
+\usepackage[x11names, rgb]{xcolor}
+\usepackage{tikz}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{booktabs}
+\usetikzlibrary{decorations.pathreplacing, arrows.meta, patterns}
+
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{5pt plus 1pt}
+\pagestyle{plain}
+
+\def\indented#1{\list{}{}\item[]}
+\let\indented=\endlist
+
+\newcounter{questionCounter}
+\newcounter{partCounter}[questionCounter]
+
+\newenvironment{question}[2][\arabic{questionCounter}]{%
+    \addtocounter{questionCounter}{1}%
+    \setcounter{partCounter}{0}%
+    \vspace{.25in} \hrule \vspace{0.5em}%
+        \noindent{\bf #2}%
+    \vspace{0.8em} \hrule \vspace{.10in}%
+}{}
+
+\renewenvironment{part}[1][\alph{partCounter}]{%
+    \addtocounter{partCounter}{1}%
+    \vspace{.10in}%
+    \begin{indented}%
+       {\bf (#1)} %
+}{\end{indented}}
+
+% ----- Identifying Information -----------------------------------------------
+\newcommand{\myclass}{15-618: Parallel Computer Architecture and Programming}
+\newcommand{\myname}{Kevin Ngo}
+\newcommand{\myandrew}{kevinngo}
+\newcommand{\myhwname}{Final Project Report}
+% \newcommand{\myrecitation}{Section A}
+% -----------------------------------------------------------------------------
+
+
+
+\begin{document}
+
+\begin{center}
+  {\Large \myclass{} \\ \myhwname} \\
+  \myname \\
+  \myandrew \\
+%   \myrecitation \\
+  \today
+\end{center}
+
+\section{Summary}
+Tiled attention, popularized by FlashAttention, reduces the memory bottleneck of standard attention by splitting the matrices into smaller tiles that fit within SRAM. However, batched tiled attention introduces problems of load imbalance when batches contain sequences of varying length. With some long sequences and many short sequences, SMs may be left idle depending on the block assignment. Our paper explores six different strategies for attention scheduling: Naive, LPT (Inspector-Executor), Online, Online LPT, SM-Aware (built off of Online LPT), and Work Stealing (built off of Online LPT). We perform our analyses on NVIDIA RTX 2080s on GHC machines with 92 blocks across 46 SMs. We measure kernel latency, end-to-end latency, scheduling overhead time, and efficiency against lower bound. We find that SM-Aware performs best overall, with Work Stealing ahead when few very long tiles dominate the batch's work. SM-aware reaches 0.88 mean efficiency vs 0.79 for Naive. LPT (Inspector-Executor) provides gains over specific workloads, but its high scheduling overhead cancels much of its gain as opposed to online methods which sort the work at a fraction of the cost. 
+
+\section{Background}
+
+Attention is calculated as: 
+\[
+\mathrm{Attention}(Q, K, V) = \mathrm{softmax}\!\left( \frac{Q K^{\top}}{\sqrt{d_k}} \right) V
+\]
+Computed directly, $QK^{\top}$ is an $N \times N$ score matrix that must be written to and
+re-read from global memory, so the kernel is memory-bound rather than compute-bound.
+Tiled attention avoids ever storing this matrix. $Q$ is split
+into query tiles $Q_i$ of $B_r = 64$ rows, and $K$ and $V$ into KV tiles $K_j, V_j$ of
+$B_c = 64$ rows. Each query tile is processed by one thread block: it loads $Q_i$ once, then
+processes the KV tiles of its sequence through shared memory one at a time.
+
+In a batch, sequences of different lengths are packed end to end, with offsets given by
+\texttt{cu\_seqlens}, and a query tile only attends to the keys of its own sequence. The work
+for a query tile is therefore proportional to the number of KV tiles in its sequence: a query
+tile from a 4096-token sequence does 64 times the work of one from a 64-token sequence. We call
+the number of KV tiles a query tile loops over its \emph{cost} and our schedulers use it to estimate how long each tile will take.
+This variation in cost per tile is the source of the load imbalance we study.
+
+\subsection{Key Data Structures}
+
+As depicted in Figure \ref{fig:tiled-attn}, a block loads the 64 query rows $Q_i$ into registers once (one row per thread), then iterates over the sequence's keys and values one 64-row tile at a time: each $K_j, V_j$ is copied into shared memory, every thread scores its query row against the 64 keys, and the running max $m_i$, softmax denominator $\ell_i$ and output $O_i$ are rescaled and updated (online softmax). After the last KV tile, $O_i$ is written back, so the full score matrix is never stored. 
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[x=1cm, y=1cm, font=\small, >=Stealth,
+    box/.style={draw, thick, minimum height=1.2cm, align=center},
+    lbl/.style={font=\footnotesize, align=center}]
+  \colorlet{hbm}{gray!12}
+  \colorlet{smem}{blue!25}
+  \colorlet{reg}{orange!45}
+  \colorlet{done}{green!20}
+
+  % ---- memory-level separator ----
+  \draw[gray, dashed] (-2.4,0) -- (11.6,0);
+  \node[lbl, anchor=east, gray!70!black] at (-0.1,0.25) {global memory};
+  \node[lbl, anchor=east, gray!70!black, align=right] at (-0.1,-0.4) {on chip\\(one thread block)};
+
+  % ---- global memory: Q_i, the sequence's K/V tiles, O_i ----
+  \node[box, fill=hbm, minimum width=1.2cm] (Qg) at (0.6,1.6) {$Q_i$};
+  \node[lbl, above] at (Qg.north) {64 query rows};
+
+  \foreach \j in {0,...,5} {
+    \pgfmathsetmacro{\x}{2.6+\j}
+    \ifnum\j<2 \def\c{done}\else\ifnum\j=2 \def\c{smem}\else\def\c{hbm}\fi\fi
+    \fill[\c] (\x,1.6) rectangle +(1,0.6);
+    \fill[\c] (\x,1.0) rectangle +(1,0.6);
+    \draw (\x,1.6) rectangle +(1,0.6);
+    \draw (\x,1.0) rectangle +(1,0.6);
+    \node at (\x+0.5,1.9) {$K_{\j}$};
+    \node at (\x+0.5,1.3) {$V_{\j}$};
+  }
+  \draw[very thick] (2.6,1.0) rectangle (8.6,2.2);
+  \draw[->, thick] (2.6,2.55) -- node[above, lbl] {iterate over the sequence's KV tiles, $j = 0, 1, \dots$ (64 rows each)} (8.6,2.55);
+  \node[lbl] at (3.6,0.7) {done};
+  \node[lbl] at (7.1,0.7) {not yet loaded};
+
+  \node[box, fill=hbm, minimum width=1.2cm] (Og) at (10.4,1.6) {$O_i$};
+  \node[lbl, above] at (Og.north) {64 output rows};
+
+  % ---- on chip ----
+  \node[box, fill=reg, minimum width=1.2cm] (Qr) at (0.6,-2.6) {$Q_i$};
+  \node[lbl, below] at (Qr.south) {registers\\(1 row per thread)};
+
+  \node[box, fill=smem, minimum width=2cm, minimum height=0.9cm] (S) at (5.1,-1.0) {$K_j,\ V_j$};
+  \node[lbl, right] at (S.east) {shared memory};
+
+  \node[box, fill=white, minimum width=3.4cm, minimum height=1.1cm] (C) at (5.1,-2.6)
+      {$S_{ij} = Q_i K_j^{\top}$ \ ($64{\times}64$)\\[-1pt]\footnotesize rescale + accumulate $e^{S_{ij}} V_j$};
+
+  \node[box, fill=reg, minimum width=1.2cm] (Or) at (10.4,-2.6) {$O_i$\\[-2pt]\footnotesize $m_i,\ \ell_i$};
+  \node[lbl, below] at (Or.south) {registers\\(running output)};
+
+  % ---- data movement ----
+  \draw[->, thick] (Qg) -- node[lbl, right, pos=0.65] {load once} (Qr);
+  \draw[->, thick, blue!70!black] (5.1,1.0) -- node[lbl, right, pos=0.38] {load tile $j$} (S.north);
+  \draw[->, thick] (S) -- (C);
+  \draw[->, thick] (Qr) -- (C);
+  \draw[->, thick] (C) -- node[lbl, above] {update} (Or);
+  \draw[->, thick] (Or) -- node[lbl, right] {write once, $O_i/\ell_i$} (Og);
+\end{tikzpicture}
+\caption{Tiled attention for one query tile.}
+\label{fig:tiled-attn}
+\end{figure}
+
+\paragraph{Naive.} This approach required a \texttt{schedule} array, which assigned a tile to each block in index order. 
+
+\paragraph{LPT.} This approach required a \texttt{schedule} array, which assigned tiles to blocks in longest process time first (LPT) order.
+
+\paragraph{Online.} This approach required an \texttt{order} array, which determined by index order how blocks were pulled from an queue. It also required an atomic \texttt{counter} to keep track of the queue position and a \texttt{block\_next} array to coordinate the next tile within a block without using extra shared memory.
+
+\paragraph{Online LPT.} This approach required an \texttt{order} array, which determined by LPT order how blocks were pulled from an queue. It also required the \texttt{counter} and \texttt{block\_next} array from the online approach.
+
+\paragraph{SM-Aware.} This approach required an LPT ordered \texttt{order} array, as well as a \texttt{state} array which held a counter for heavy tiles, a counter for light tiles, and an \texttt{sm\_slot} array to keep track of the heavy tiles assigned to individual SMs. It also required the \texttt{block\_next} array from the online approach.
+
+\paragraph{Work Stealing.} This approach required an LPT ordered \texttt{order} array, \texttt{counter} and \texttt{block\_next} array from the online approach. It also required a \texttt{word} array, which packed two counters for each tile into a single 64-bit value: the next unclaimed chunk (\texttt{CHUNK} = 4 KV tiles) in the low 32 bits and the number of helper blocks in the high 32 bits, so a block could claim a chunk or join a tile with a single atomic. A \texttt{board} array kept track of which tile each block was currently working on, which idle blocks used to find the tile with the most chunks left to steal from. Each of these tiles was given an index in a \texttt{slot} array pointing to its space in the \texttt{part\_out} and \texttt{part\_ml} arrays. These held the partial output, running max, and weight sum from each of the blocks working on the same tile, and a \texttt{done} counter for each tile let the last block to finish merge the partial results and write the final output. Lastly, a \texttt{block\_box} array gave each block space to share its claimed chunk, helper count, and participant index across its threads without using extra shared memory.
+
+\subsection{Key Operations}
+
+Across all approaches, each thread block is launched with 64 threads, one per query row, and processes one tile at a time. Each thread first loads its query row into registers, scaled by $1/\sqrt{d_k}$. The block then loops over the tile's KV range 64 rows at a time. The threads together copy $K_j$ and $V_j$ from global memory into shared memory and synchronize, then each thread computes the dot product of its query row with each of the 64 keys. For each score, the thread updates its running max, weight sum, and output vector using online softmax. The block synchronizes again so that shared memory can be overwritten, and moves on to the next KV tile. Once the KV range is finished, each thread divides its output by its weight sum and writes its row of $O$.
+
+\paragraph{Naive.} Each block reads the \texttt{schedule} array and processes its tiles in order.
+
+\paragraph{LPT.} On the host, the inspector sorts the tiles by cost in descending order and assigns each one to the block with the least total cost so far, using a min-heap of block loads.
+
+\paragraph{Online.} Thread 0 of each block claims the next queue position with an \texttt{atomicAdd} on \texttt{counter} and writes it to \texttt{block\_next}. After a \texttt{\_\_syncthreads}, every thread in the block reads the position and looks up its tile through \texttt{order}.
+
+\paragraph{Online LPT.} The kernel is the same as the online approach, but the host sorts the \texttt{order} array by cost in descending order before launch. 
+
+\paragraph{SM-Aware.} The first tiles in LPT order, one per SM, are marked as heavy. At launch, thread 0 of each block reads its SM ID and does an \texttt{atomicAdd} on that SM's entry in \texttt{sm\_slot}. The first block to arrive on each SM pulls from the heavy counter first, while every other block pulls from the light counter first, and each falls back to the other queue once its own is empty.
+
+\paragraph{Work Stealing.} Blocks pull tiles from the LPT queue the same way as Online LPT, but process each tile one chunk at a time instead of all at once. Once the queue is empty, an idle block uses the \texttt{board} to find the tile with the most chunks left and joins it, taking chunks from the same tile as the owner. Each block working on a tile writes its partial result to \texttt{part\_out} and \texttt{part\_ml}, and the last one to finish merges them and writes the final output. 
+
+\subsection{Algorithm Inputs and Outputs}
+
+The input to the algorithm is a batch of sequences, given as a list of sequence lengths. From the sequence lengths, we build the \texttt{cu\_seqlens} offsets and generate $Q$, $K$, and $V$ for the batch. Each is a $T \times 64$ matrix of floats for a single attention head, where $T$ is the total number of tokens, filled with seeded random values in $[-1, 1)$. The batch is then split into tiles, which are passed to the kernel along with the scheduling data structures for each approach.
+
+The output of the algorithm is $O$, a $T \times 64$ matrix where each row is the attention output for that token. We check $O$ against a PyTorch reference implementation to make sure every approach is correct. For each approach, we also record the kernel time, scheduling time, and total time, as well as the block, SM, and start and end time of every tile, which we use to plot the Gantt charts.
+
+\subsection{Parallelization Benefit}
+
+The computationally expensive part is the attention computation. For a sequence of length $L$, this is $L^2$ dot products of length $d = 64$ to compute $QK^{\top}$, $L^2$ exponentials for the softmax, and another $L^2 \cdot d$ multiply-adds to accumulate $V$, or about $4dL^2$ floating point operations in total. The cost grows quadratically with sequence length.
+
+This work is highly parallel. Every query row's output depends only on its own query and its sequence's keys and values, so all $T$ rows can be computed independently. Grouping 64 rows into a tile lets one block compute them together. Each $K_j, V_j$ is loaded into shared memory across all 64 rows, which cuts global memory traffic by a factor of 64. Work Stealing parallelizes this futher by splitting the KV-tiles across blocks.
+
+\subsection{Workload}
+\paragraph{Dependencies.} Tiles have no dependencies on each other, since each tile only reads its own rows of $Q$, $K$, and $V$ and writes its own rows of $O$. The dependencies are inside a tile: the loop over KV tiles is sequential, because each online softmax update depends on the running max, weight sum, and output from the previous step. Each KV tile also needs two \texttt{\_\_syncthreads}, one so that all of $K_j, V_j$ is in shared memory before any thread uses it, and one so that no thread is still reading it before the next tile overwrites it. The only dependencies between blocks come from scheduling: blocks share atomic counters to pull from the queue, and in Work Stealing the blocks working on the same tile must all finish before the last one can merge their partial results.
+
+\paragraph{Parallelism.} There is one tile for every 64 tokens of each sequence, so our workloads have between a few hundred and about 1,850 tiles. The GPU can only run 92 blocks at a time, 2 per SM. Within a tile, there are 64 threads, one per query row.
+
+\paragraph{Data-parallel.} Yes, it is data-parallel. Every thread runs the same computation on a different query row, and every block runs the same process on a different tile.
+
+\paragraph{Locality.} Each $K_j, V_j$ loaded into shared memory is reused by all 64 threads in the block, and each thread keeps its query row and output in registers for the entire KV loop.
+
+\paragraph{SIMD execution.} Yes, it is amenable to SIMD execution. Each block is 2 warps, and all threads in a tile share the same KV range, so they run the same number of loop iterations without divergence. The only divergence is in the last tile of a sequence whose length is not a multiple of 64, where threads past the end of the sequence are masked off.
+
+\section{Approach}
+
+\subsection{Technologies}
+
+\paragraph{Language/APIs.} We used CUDA C++ for the attention kernel, C++ for the inspector scheduler and matrix generator. We used Python for the validation script, workload generator, lower bound calculator, and plot generator. 
+\paragraph{Target machines.} We targeted the GHC machines running NVIDIA RTX 2080s.
+
+\subsection{Problem Mapping}
+
+The RTX 2080 has 46 SMs, each with 64 CUDA cores and up to 64 KB of shared memory. The host CPU builds the tiles, runs any scheduling that happens before launch (the LPT inspector and the sorts for the LPT order), and copies the tiles and scheduling data structures into GPU global memory. Everything else runs on the GPU.
+
+\paragraph{Threads.} Each CUDA thread handles one query row of a tile. The thread holds its query row, running max, weight sum, and 64-element output vector in registers for the whole KV loop, and writes its row of $O$ at the end.
+
+\paragraph{Warps.} A tile's 64 threads form 2 warps. Since all threads in a tile loop over the same KV range, the 32 query rows of a warp run together on the SM's cores. In Work Stealing, the first warp of an idle block is also used to scan the \texttt{board}, with each lane checking a subset of the blocks and a warp shuffle reduction picking the tile to join.
+
+\paragraph{Blocks.} Each block is a worker that processes one tile at a time, and its shared memory holds the current $K_j$ and $V_j$ (2 $\times$ 16 KB). Since each block uses 32 KB of shared memory, only 2 blocks fit on an SM at once, for 92 blocks across the GPU. In Naive, we launch one block per tile and let the hardware block scheduler assign blocks to SMs in index order. In LPT, we launch at most 92 blocks and each one loops over its precomputed list of tiles in the \texttt{schedule} array. In the online approaches, we also launch at most 92 blocks, which stay on their SMs for the entire kernel and keep pulling tiles from the shared queue until it is empty. Within a block, thread 0 does the atomics to claim a tile or chunk.
+
+\paragraph{SMs.} The 2 blocks on the same SM share its cores, so two expensive tiles on one SM take longer than if they were on different SMs. SM-Aware reads the \texttt{\%smid} register to find out which SM a block is on, and uses \texttt{sm\_slot} so that the first block on each SM takes a heavy tile.
+
+\paragraph{Global memory.} $Q$, $K$, $V$, $O$, the tiles, and all of the scheduling data structures (\texttt{schedule}, \texttt{order}, \texttt{counter}, \texttt{state}, \texttt{word}, \texttt{board}, \texttt{part\_out}, \texttt{part\_ml}, and \texttt{done}) live in global memory, so that every block can see them.
+
+
+\subsection{Changing Serial Algorithm}
+
+The standard serial algorithm computes the full score matrix $S = QK^{\top}/\sqrt{d_k}$, normalizes it with softmax, and then multiplies the result by $V$. We made four changes to map it better onto the GPU.
+
+\paragraph{Online softmax.} Instead of computing the whole row of scores before normalizing it, each thread keeps a running max, weight sum, and output, and rescales them whenever it sees a larger score. This lets a block stream $K$ and $V$ through shared memory one tile at a time and never stores the score matrix.
+
+\paragraph{Packed batches.} Instead of padding every sequence in the batch to the length of the longest one, we pack the sequences end to end and use \texttt{cu\_seqlens} to find where each one starts.
+
+\paragraph{Tiles as units of work.} We split each sequence into independent 64-row query tiles, each covering its whole sequence's KV range. This turns the batch into tasks with known costs, which is what lets the different approaches schedule work across blocks.
+
+\paragraph{Splitting across blocks.} For Work Stealing, the KV loop was also split across blocks. 
+
+\subsection{Iterations}
+
+\paragraph{Kernel.} Our first kernel stored $Q$, $K$, and $V$ in 16-bit floating point and had each thread read the keys and values directly from global memory. We then staged each $K_j, V_j$ in shared memory so that all 64 threads in a block could reuse them, and switched to 32-bit floats for simplicity. 
+
+\paragraph{Precomputed schedules.} We expected LPT to easily beat Naive, but it was harder than expected, since Naive already relies on the hardware block scheduler, which is itself a dynamic scheduler. LPT only won when long tiles came late in index order (12.29 ms vs.\ 13.11 ms on the ascending workloads), and it lost badly on our batch-size sweep (64.9 ms vs.\ 55.0 ms). This is what pushed us towards scheduling online, on the GPU.
+
+\paragraph{Online scheduler and shared memory.} Our first online scheduler was much slower than Naive (19.48 ms vs.\ 13.11 ms). The cause was a single \texttt{\_\_shared\_\_ int} used to broadcast the claimed tile to the rest of the block. On top of the 32 KB used for $K_j$ and $V_j$, those 4 bytes meant that 2 blocks no longer fit in an SM's 64 KB of shared memory, which halved the number of resident blocks. Moving it to the global \texttt{block\_next} array brought Online back to 13.44 ms, in line with Naive.
+
+\paragraph{SM-Aware.} The Gantt charts showed cases where the two blocks on the same SM both ran long tiles and slowed each other down. Giving each SM at most one heavy tile first improved on Online LPT (11.43 ms vs.\ 11.72 ms on ascending, 11.80 ms vs.\ 12.11 ms on descending).
+
+\paragraph{Static KV splitting.} To deal with single tiles that are too long for any schedule to balance, we tried splitting long tiles on the host into pieces and merging the partial results on the GPU. This lowered kernel time (Online LPT 11.72 ms $\to$ 11.20 ms, SM-Aware 11.43 ms $\to$ 11.15 ms), but the extra time spent splitting on the host cancelled the gain, and total time was the same or worse (SM-Aware 11.48 ms $\to$ 11.77 ms). This led us to split tiles dynamically on the GPU instead, only when a block is actually idle.
+
+\paragraph{Work Stealing.} Our first version only split each tile into chunks that its owner claimed one at a time. We then added the \texttt{board} so that idle blocks could join a tile, capped at 3 helpers per tile (\texttt{PMAX}), and only allowed stealing from tiles with at least 2 chunks left (\texttt{MIN\_STEAL}) so that the cost of joining and merging was worth it. This brought ascending to 10.95 ms, ahead of SM-Aware at 11.58 ms.
+
+\paragraph{SM-Aware Work Stealing (did not work).} We also tried combining the heavy and light queues from SM-Aware with Work Stealing in a single kernel. The gain was within run-to-run noise (11.02 ms vs.\ 11.06 ms on ascending, 11.15 ms vs.\ 11.18 ms on descending), so we undid it to keep the kernels simpler.
+
+\paragraph{Measurement.} As the differences between approaches became smaller, we switched to reporting the median of 5 rounds of timing, along with the min and max. Finally, we replaced our original workloads with ones designed to test specific cases, such as tile count, grain size, lognormal lengths, sequences one token off a multiple of 64, and shuffled orderings.
+
+\subsection{Existing Code}
+We did not start with existing code. Everything was done from scratch.
+
+\section{Results}
+
+\subsection{Performance Measure}\label{sec:perf-measure}
+
+We measured performance as wall-clock time in milliseconds, split into three parts.
+
+\paragraph{Kernel time.} The time the GPU spends running the attention kernel. After one warm-up launch, we time 100 back-to-back launches and divide by 100. We repeat this for 5 rounds, alternating between the six approaches, and report the median along with the min and max.
+
+\paragraph{Scheduling time.} The time the host spends building the schedule before launch, averaged over 20 runs. This is building the \texttt{schedule} array for Naive, running the inspector for LPT, and building/sorting the \texttt{order} array for the online approaches.
+
+\paragraph{Total time.} The sum of kernel time and scheduling time, which is the end-to-end latency of each approach.
+
+We report each approach's \textbf{efficiency} against a lower bound on the kernel time for that workload. The lower bound is the largest of three bounds, using the fastest time each tile ran in across all approaches: the total work divided evenly across the 46 SMs, the longest single tile, and a pigeonhole bound on the longest tiles that must share a block slot. We then add the smallest launch overhead seen across approaches. Efficiency is the lower bound divided by the kernel time. 
+
+\subsection{Experimental Setup}
+
+Every workload is a single batch of variable-length sequences. Each workload was run with all six approaches, timed as described above.
+
+\paragraph{Input sizes.} Across all workloads, batches range from 16 to 576 sequences and from about 14,500 to 114,000 tokens, which is 236 to 1,848 tiles. The longest sequence in any batch is 10,213 tokens.
+
+\paragraph{Generating workloads.} Workloads were generated by a seeded Python script, so every run uses the same inputs. We generated 45 workloads in 8 sets, each designed to test one thing:
+
+\begin{center}
+\small
+\begin{tabular}{l c p{0.62\textwidth}}
+\hline
+\textbf{Set} & \textbf{Workloads} & \textbf{Description} \\
+\hline
+Ascending & 6 & 512 short sequences plus one long sequence of 256 to 8,192 tokens (4 to 128 tiles), in ascending order. \\
+Descending & 6 & The same sequences in reverse order. \\
+Shuffled & 6 & Ascending with a 2,048- or 8,192-token long sequence, in three random orders each.\\
+Count & 6 & 512 short sequences plus 1 to 6 sequences of 1,472 tokens, giving 23 to 138 long tiles of cost 23, an even multiple of the number of SMs. \\
+Grain & 4 & 512 short sequences plus 1 sequence of 4,096 tokens, 4 of 2,048, 16 of 1,024, or 64 of 512. The total long work (tiles $\times$ cost) stays fixed while the tiles get smaller. \\
+Lognormal & 6 & About 64,000 tokens of heavy-tailed lengths drawn from a lognormal distribution (median 256 tokens) to resemble real batches, with $\sigma \in \{0.75, 1.5\}$ and three seeds each. \\
+Balanced & 4 & 16 to 128 sequences of 768 to 1,024 tokens. \\
+Off-by-one & 7 & About 32,000 tokens of equal-length sequences of 64, 128, or 512 tokens, against one token longer (65, 129, 513). One token past a multiple of 64 adds a nearly empty KV tile that still counts towards a tile's cost. \\
+\hline
+\end{tabular}
+\end{center}
+
+\subsection{Speedup Graphs}
+
+A graph of the Count workloads as an example is shown in Figure~\ref{fig:trend-count}, with a full table of the efficiencies in Table~\ref{tab:efficiency}. SM-Aware performs best overall. Averaged over all 45 workloads, it reaches 0.88 efficiency, followed by Online LPT at 0.85 and Work Stealing at 0.84, while Naive, LPT, and Online are all at 0.78 to 0.79. 
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../data/count/trends.png}
+\caption{Kernel time (left) and efficiency against the lower bound (right) on the Count workloads, which add 1 to 6 sequences of 1,472 tokens (23 to 138 long tiles of cost 23) to the 512 short sequences. The dotted lines mark the number of SMs (46) and block slots (92). Kernel times are the median of 5 rounds, with the min--max shaded.}
+\label{fig:trend-count}
+\end{figure}
+
+\subsection{Workload Differences}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{figures/gantt_ascending_w3.png}
+\caption{Tiles on each SM over time for ascending workload 3 (one 2,048-token sequence, giving 32 long tiles of cost 32, plus 512 short sequences). Orange bars are long tiles, blue bars are short tiles, and purple bars are chunks taken by helper blocks in Work Stealing. The dashed line marks when the last tile finishes.}
+\label{fig:gantt-asc3}
+\end{figure}
+
+Which approach does best depends mostly on whether a few long tiles dominate the batch. When they do (Ascending, Shuffled, Count), the online LPT-based approaches gain the most, and SM-Aware does best by giving each long tile its own SM (Figure~\ref{fig:gantt-asc3}). When a single sequence's tiles are very long, Work Stealing does best, since it is the only approach that can split them. The order of the tiles matters only for Naive and Online, which drop from about 0.87 efficiency on Descending to about 0.70 on Ascending. When there is little imbalance (Lognormal, Balanced, Off-by-one), most approaches land between 0.82 and 0.87 efficiency, Naive is often best, and the overhead of LPT and Work Stealing makes them the slowest.
+
+\subsection{Speedup Limitations}
+
+\paragraph{Fixed work per tile.} Besides Work Stealing, a tile is always processed by a single block, and its KV loop is sequential. Our schedulers can only choose where each tile runs, not how long it takes, so the kernel can never finish before its longest tile. When there are more long tiles than block slots, some block must run several of them back to back. These limits decide the lower bound on 19 of our 45 workloads. Work Stealing is the only approach that gets past this, by splitting tiles across blocks and merging their partial softmax results, which lets it reach above 1.0 efficiency on four workloads.
+
+\paragraph{Contention on an SM.} Since only 2 blocks fit on an SM, they share its cores and memory bandwidth. Across all traces, sharing an SM for tiles of cost 8 or more slows each tile by about 9\%. 
+
+\paragraph{Synchronization overhead.} Pulling tiles from a shared queue costs little: each tile needs one \texttt{atomicAdd} and a \texttt{\_\_syncthreads} to share the result with the block, and Online is within 1.5\% of Naive on the Descending, Lognormal, Off-by-one, and Balanced workloads, where both take tiles in roughly the same order. Work Stealing has much more synchronization. Each chunk of 4 KV tiles needs its own \texttt{atomicAdd} on the tile's \texttt{word} and a \texttt{\_\_syncthreads}, owners post and clear their tile on the \texttt{board}, and when a tile has helpers, each one writes its partial result to global memory, calls \texttt{\_\_threadfence}, and increments the \texttt{done} counter before the last one reads all the partial results and merges them.
+
+\subsection{Execution Time Analysis}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=\textwidth]{../data/ascending/total_times.png}
+\caption{Total time on the ascending workloads, split into kernel time (solid) and scheduling time on the host (hatched). The dashed line is the lower bound on kernel time, and the whiskers show the min--max of the 5 rounds.}
+\label{fig:total-ascending}
+\end{figure}
+
+Total time is made up of kernel time and scheduling time on the host. Averaged over all 45 workloads, the kernel makes up over 99\% of total time for every approach except LPT:
+\begin{center}
+\small
+\begin{tabular}{lcc}
+\toprule
+ & Kernel (\%) & Scheduling (\%) \\
+\midrule
+Naive & 99.98 & 0.02 \\
+LPT & 94.7 & 5.3 \\
+Online & 99.98 & 0.02 \\
+Online LPT & 99.1 & 0.9 \\
+SM-Aware & 99.1 & 0.9 \\
+Work Stealing & 99.2 & 0.8 \\
+\bottomrule
+\end{tabular}
+\end{center}
+LPT's scheduling takes 5.3\% of its total time on average, and up to 13\% on workloads with short kernels such as descending workload 1, which is why it can match Naive on kernel time but lose on total time (Figure~\ref{fig:total-ascending}). Its inspector could likely be made cheaper. It currently sorts whole \texttt{Tile} structs, appends each tile to a separate vector for its block, and then copies these into one reordered array. Since costs are small integers, the tiles could instead be sorted with a counting sort, and only their indices would need to be written straight into their final position, which the kernel could read the same way the online approaches read \texttt{order}.
+
+\subsection{Machine Target Choice}
+
+Attention is a large amount of independent floating point work, which suits a GPU's many cores and per-SM shared memory, and tiled attention was designed for exactly this kind of memory hierarchy. A CPU would make load balancing easier, since threads are cheap to schedule dynamically and there is no hardware block scheduler or fixed number of block slots per SM to work around. However, the load imbalance we study is specific to how GPUs assign blocks to SMs, which is what made the GPU the right target for this project.
+
+\section{References}
+
+T. Dao, D. Y. Fu, S. Ermon, A. Rudra, and C. Ré,
+“FlashAttention: Fast and
+Memory-Efficient Exact Attention with IO-Awareness,
+” in NeurIPS, vol. 35, 2022.
+arXiv:2205.14135.
+
+T. Dao,
+“FlashAttention-2: Faster Attention with Better Parallelism and Work Partitioning,
+”
+in ICLR, 2024. arXiv:2307.08691.
+
+T. Zadouri, M. Hoehnerbach, J. Shah, T. Liu, V. Thakkar, and T. Dao,
+“FlashAttention-4:
+Algorithm and Kernel Pipelining Co-Design for Asymmetric Hardware Scaling,
+”
+arXiv:2603.05451, 2026.
+
+Z. Ye, L. Chen, R. Lai, W. Lin, Y. Zhang, S. Wang, T. Chen, B. Kasikci, V. Grover, A.
+Krishnamurthy, and L. Ceze,
+“FlashInfer: Efficient and Customizable Attention Engine for
+LLM Inference Serving,
+” in Proc. MLSys, 2025. arXiv:2501.01005.
+
+\section{Appendix}
+
+\begin{table}[p]
+\centering
+\footnotesize
+\setlength{\tabcolsep}{5pt}\renewcommand{\arraystretch}{0.95}
+\input{tables/efficiency.tex}
+\caption{Kernel efficiency (lower bound / kernel time) of each approach on each workload. The best approach for each workload is in bold. Work Stealing can exceed 1.0 because it splits tiles, which the lower bound assumes cannot happen.}
+\label{tab:efficiency}
+\end{table}
+
+\end{document}

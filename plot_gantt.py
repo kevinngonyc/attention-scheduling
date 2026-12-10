@@ -24,7 +24,8 @@ from matplotlib.patches import Patch
 
 SCHEDULE_ORDER = ["naive", "lpt", "online", "online_lpt"]  # panel order; others go after
 SCHEDULE_LABELS = {"naive": "Naive", "lpt": "LPT", "online": "Online",
-                   "online_lpt": "Online LPT"}
+                   "online_lpt": "Online LPT", "sm_aware": "SM-Aware",
+                   "stealing": "Work Stealing"}
 TRACE_RE = re.compile(r"sm_info_w_(\d+)_(\w+)\.csv$")
 LONG_COLOR = "#eb6834"
 OTHER_COLOR = "#2a78d6"
@@ -118,7 +119,7 @@ def style_axes(ax):
     ax.set_axisbelow(True)
 
 
-def plot_workload(data_dir: str, w: int, paths: dict):
+def plot_workload(data_dir: str, w: int, paths: dict, cols: int = 1, out: str = None):
     schedules = sorted(paths, key=schedule_key)
     traces = {s: assign_lanes(load(paths[s])) for s in schedules}
     max_kv = max(df["kv_len"].max() for df in traces.values())
@@ -130,9 +131,16 @@ def plot_workload(data_dir: str, w: int, paths: dict):
     print(f"{data_dir} workload {w} (long tile = kv length {max_kv}; "
           f"schedules: {', '.join(schedules)})")
     n = len(schedules)
-    fig, axes = plt.subplots(n, 1, figsize=(11, 2 + 0.17 * len(smids) * n),
-                             sharex=True, dpi=150, squeeze=False)
-    axes = axes[:, 0]
+    rows = -(-n // cols)
+    if cols == 1:
+        figsize = (11, 2 + 0.17 * len(smids) * n)
+    else:
+        figsize = (6 * cols, 1 + 0.075 * len(smids) * rows)
+    fig, grid = plt.subplots(rows, cols, figsize=figsize, sharex=True, dpi=150, squeeze=False)
+    axes = grid.flatten()[:n]
+    for ax in grid.flatten()[n:]:
+        ax.set_visible(False)
+    small = cols > 1
     lane_h = 1.0 / n_lanes
     has_long = has_split = has_helper = False
     for ax, sched in zip(axes, schedules):
@@ -170,21 +178,32 @@ def plot_workload(data_dir: str, w: int, paths: dict):
         ax.axvline(makespan, color=TEXT_MUTED, linestyle="--", linewidth=1)
         ax.set_title(f"{label(sched)}: makespan {makespan:.3f} ms",
                      loc="left", color=TEXT, fontsize=11)
-        ax.set_yticks([i + 0.5 for i in range(len(smids))])
-        ax.set_yticklabels(smids, fontsize=6)
+        if small:  # label every 5th SM so the ticks stay readable
+            ticks = [i for i in range(len(smids)) if smids[i] % 5 == 0]
+            ax.set_yticks([i + 0.5 for i in ticks])
+            ax.set_yticklabels([smids[i] for i in ticks], fontsize=8)
+        else:
+            ax.set_yticks([i + 0.5 for i in range(len(smids))])
+            ax.set_yticklabels(smids, fontsize=6)
         ax.set_ylim(len(smids), 0)
         ax.set_ylabel("SM id", color=TEXT_MUTED)
         style_axes(ax)
 
-    axes[-1].set_xlabel("Time since first tile start (ms)", color=TEXT_MUTED)
+    for ax in (grid[-1, :] if small else axes[-1:]):
+        ax.set_xlabel("Time since first tile start (ms)", color=TEXT_MUTED)
+        ax.tick_params(labelbottom=True)
     axes[-1].set_xlim(0, xmax * 1.02)
     handles = ([Patch(color=LONG_COLOR, label="Longest tile")] if has_long else []) + \
               ([Patch(color=SPLIT_COLOR, label="Split piece")] if has_split else []) + \
               ([Patch(color=HELPER_COLOR, label="Helper (stolen chunks)")] if has_helper else []) + \
               [Patch(color=OTHER_COLOR, label="Other tiles")]
-    axes[0].legend(handles=handles,
-                   frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
-                   bbox_to_anchor=(1, 1.12), ncol=len(handles))
+    if small:
+        fig.legend(handles=handles, frameon=False, labelcolor=TEXT, loc="upper right",
+                   fontsize=9, ncol=len(handles), bbox_to_anchor=(1, 1))
+    else:
+        axes[0].legend(handles=handles,
+                       frameon=False, labelcolor=TEXT, loc="upper right", fontsize=8,
+                       bbox_to_anchor=(1, 1.12), ncol=len(handles))
     title = f"{os.path.basename(os.path.normpath(data_dir))} workload {w}"
     kt = os.path.join(data_dir, "kernel_times.csv")
     if os.path.exists(kt):
@@ -193,8 +212,8 @@ def plot_workload(data_dir: str, w: int, paths: dict):
             title += f" ({df_kt.set_index('workload').at[w, 'label']})"
     fig.suptitle(f"{title}: tiles per SM",
                  x=0.01, ha="left", color=TEXT, fontsize=12)
-    fig.tight_layout()
-    out = os.path.join(data_dir, f"gantt_w{w}.png")
+    fig.tight_layout(rect=(0, 0, 1, 0.97) if small else None)
+    out = out or os.path.join(data_dir, f"gantt_w{w}.png")
     fig.savefig(out)
     plt.close(fig)
     print(f"  wrote {out}")
@@ -205,6 +224,8 @@ def main():
                                      formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("data_dir", help="e.g. data/descending")
     parser.add_argument("workload", nargs="?", type=int, help="workload index (default: all)")
+    parser.add_argument("--cols", type=int, default=1, help="panels per row (default 1)")
+    parser.add_argument("-o", "--out", help="output path (only with a single workload)")
     args = parser.parse_args()
 
     traces = find_traces(args.data_dir)
@@ -215,7 +236,8 @@ def main():
         if w not in traces:
             print(f"workload {w}: no traces in {args.data_dir}; skipped")
             continue
-        plot_workload(args.data_dir, w, traces[w])
+        plot_workload(args.data_dir, w, traces[w], cols=args.cols,
+                      out=args.out if args.workload is not None else None)
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ export MPLBACKEND=Agg   # no display needed (e.g. over ssh)
 python3 "$HERE/lower_bound.py" "$DATA"   # first: the bar charts draw its lower bound
 python3 "$HERE/plot_kernel_times.py" "$DATA"
 python3 "$HERE/plot_total_times.py" "$DATA"
+python3 "$HERE/plot_trends.py" "$DATA"
 for d in "$DATA"/*/; do
     if find "$d" -maxdepth 1 -name 'sm_info_w_*_*.csv' | grep -q .; then
         python3 "$HERE/plot_gantt.py" "$d"

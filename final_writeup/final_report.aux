@@ -1,0 +1,81 @@
+\relax 
+\@writefile{toc}{\contentsline {section}{\numberline {1}Summary}{1}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {2}Background}{1}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.1}Key Data Structures}{2}{}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {1}{\ignorespaces Tiled attention for one query tile.}}{2}{}\protected@file@percent }
+\providecommand*\caption@xref[2]{\@setref\relax\@undefined{#1}}
+\newlabel{fig:tiled-attn}{{1}{2}{}{figure.1}{}}
+\@writefile{toc}{\contentsline {paragraph}{Naive.}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{LPT.}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online.}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online LPT.}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SM-Aware.}{2}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Work Stealing.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.2}Key Operations}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Naive.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{LPT.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online LPT.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SM-Aware.}{3}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Work Stealing.}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.3}Algorithm Inputs and Outputs}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.4}Parallelization Benefit}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {2.5}Workload}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Dependencies.}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Parallelism.}{4}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Data-parallel.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Locality.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SIMD execution.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {3}Approach}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.1}Technologies}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Language/APIs.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Target machines.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.2}Problem Mapping}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Threads.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Warps.}{5}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Blocks.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SMs.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Global memory.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.3}Changing Serial Algorithm}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online softmax.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Packed batches.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Tiles as units of work.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Splitting across blocks.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.4}Iterations}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Kernel.}{6}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Precomputed schedules.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Online scheduler and shared memory.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SM-Aware.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Static KV splitting.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Work Stealing.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{SM-Aware Work Stealing (did not work).}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Measurement.}{7}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {3.5}Existing Code}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {4}Results}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.1}Performance Measure}{8}{}\protected@file@percent }
+\newlabel{sec:perf-measure}{{4.1}{8}{}{subsection.4.1}{}}
+\@writefile{toc}{\contentsline {paragraph}{Kernel time.}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Scheduling time.}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Total time.}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.2}Experimental Setup}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Input sizes.}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Generating workloads.}{8}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.3}Speedup Graphs}{9}{}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {2}{\ignorespaces Kernel time (left) and efficiency against the lower bound (right) on the Count workloads, which add 1 to 6 sequences of 1,472 tokens (23 to 138 long tiles of cost 23) to the 512 short sequences. The dotted lines mark the number of SMs (46) and block slots (92). Kernel times are the median of 5 rounds, with the min--max shaded.}}{9}{}\protected@file@percent }
+\newlabel{fig:trend-count}{{2}{9}{}{figure.2}{}}
+\@writefile{lof}{\contentsline {figure}{\numberline {3}{\ignorespaces Tiles on each SM over time for ascending workload 3 (one 2,048-token sequence, giving 32 long tiles of cost 32, plus 512 short sequences). Orange bars are long tiles, blue bars are short tiles, and purple bars are chunks taken by helper blocks in Work Stealing. The dashed line marks when the last tile finishes.}}{10}{}\protected@file@percent }
+\newlabel{fig:gantt-asc3}{{3}{10}{}{figure.3}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.4}Workload Differences}{11}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.5}Speedup Limitations}{11}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Fixed work per tile.}{11}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Contention on an SM.}{11}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {paragraph}{Synchronization overhead.}{11}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.6}Execution Time Analysis}{11}{}\protected@file@percent }
+\@writefile{lof}{\contentsline {figure}{\numberline {4}{\ignorespaces Total time on the ascending workloads, split into kernel time (solid) and scheduling time on the host (hatched). The dashed line is the lower bound on kernel time, and the whiskers show the min--max of the 5 rounds.}}{12}{}\protected@file@percent }
+\newlabel{fig:total-ascending}{{4}{12}{}{figure.4}{}}
+\@writefile{toc}{\contentsline {subsection}{\numberline {4.7}Machine Target Choice}{12}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {5}References}{13}{}\protected@file@percent }
+\@writefile{toc}{\contentsline {section}{\numberline {6}Appendix}{13}{}\protected@file@percent }
+\@writefile{lot}{\contentsline {table}{\numberline {1}{\ignorespaces Kernel efficiency (lower bound / kernel time) of each approach on each workload. The best approach for each workload is in bold. Work Stealing can exceed 1.0 because it splits tiles, which the lower bound assumes cannot happen.}}{14}{}\protected@file@percent }
+\newlabel{tab:efficiency}{{1}{14}{}{table.1}{}}
+\gdef \@abspage@last{14}
